@@ -1700,7 +1700,7 @@ class Rotation:
         current = ((got.get("art") or {}).get("current") or {}).get("content_id")
         newest = self.state["uploaded"][-1]["content_id"] if self.state["uploaded"] else None
         last = {}
-        for e in events.since(0, None, events.LIMIT)[0]:
+        for e in (await threads.run(events.since, 0, None, events.LIMIT))[0]:  # may read the file
             if e["source"] == "tv" and e["kind"] in ("power_on", "power_off", "standby", "art_mode_on", "art_mode_off"):
                 last[e["kind"]] = e["at"]
         return dict(got, answer=answer, gone_at=self.gone_at, busy=self.lock.locked(), app=(self.cfg.get("back_app") or "").strip(),

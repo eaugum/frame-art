@@ -63,6 +63,7 @@ with open(os.path.join(os.path.dirname(__file__), "page.html"), encoding="utf-8"
 CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization"}
 APP_EVENTS = 100  # at most this many from Frame TV in one call
+N_MAX = 64  # characters in Frame TV's own id for an event (n)
 INGRESS = "172.30.32.2"  # the Supervisor, when the page is opened in Home Assistant
 
 
@@ -345,9 +346,13 @@ def app(rotation):
             return web.json_response({"ok": False, "error": 'send {"events": [...]}'}, status=400, headers=CORS)
         now = time.time()
         for e in got[:APP_EVENTS]:
-            if not isinstance(e, dict) or not e.get("kind") or (e.get("n") and e["n"] in heard):
+            if not isinstance(e, dict) or not e.get("kind"):
                 continue
-            heard.append(e.get("n"))
+            n = short_id(e.get("n"))
+            if n in heard:
+                continue
+            if n:
+                heard.append(n)
             try:
                 at = float(e.get("at")) / 1000
             except (TypeError, ValueError):
@@ -355,9 +360,16 @@ def app(rotation):
             if not now - events.KEEP_DAYS * 86400 < at <= now + 60:
                 at = now  # the TV's clock is off, or it's too old
             late = now - at
-            events.add("app", str(e.get("kind") or "?")[:40], str(e.get("detail") or "")[:300],
+            # masked before the cut, so no part of the key is left
+            kind, detail = redact.text(str(e.get("kind") or "?")), redact.text(str(e.get("detail") or ""))
+            events.add("app", kind[:40], detail[:300],
                        why="Frame TV" + (", sent %d min later" % (late // 60) if late >= 120 else ""), at=at)
         return web.json_response({"ok": True, "n": min(len(got), APP_EVENTS)}, headers=CORS)
+
+    def short_id(n):
+        """n as a short text, or None (AUG-1774): another value is neither kept nor compared, so that event is taken
+        without the check for a repeat."""
+        return n if isinstance(n, str) and 0 < len(n) <= N_MAX else None
 
     async def event_log(request):
         try:
@@ -366,11 +378,11 @@ def app(rotation):
         except ValueError:
             return web.json_response({"ok": False, "error": "since, until and limit are numbers"}, status=400,
                                      headers=CORS)
-        got, more = events.since(after, until, limit)
+        got, more = await threads.run(events.since, after, until, limit)  # may read the file
         return web.json_response({"events": got, "more": more}, headers=CORS)
 
     async def export(request):
-        got, _ = events.since(0, None, limit=10 ** 9)
+        got, _ = await threads.run(events.since, 0, None, limit=10 ** 9)
         name = "frame-art-events-%s.json" % time.strftime("%Y-%m-%d")
         return web.Response(text=json.dumps(got, ensure_ascii=False, indent=1), content_type="application/json",
                             headers=dict(CORS, **{"Content-Disposition": 'attachment; filename="%s"' % name}))

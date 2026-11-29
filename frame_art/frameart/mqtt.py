@@ -16,7 +16,7 @@ import urllib.request
 import aiomqtt
 from PIL import Image
 
-from . import __version__, events
+from . import __version__, events, redact
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +24,7 @@ BASE = "frame_art"
 DISCOVERY = "homeassistant"
 AVAILABILITY = BASE + "/status"
 LOOK_SECONDS = 5
+SHOWN = 100  # characters of a message's topic, payload or error that go into the log and the events (AUG-1774)
 PICTURE_WIDTH = 1280  # the image entity: big enough for a card, small enough for MQTT
 ACTIVITIES = ["off", "app", "art", "morning", "tonight", "saver", "music", "unknown"]  # Rotation.activity()
 
@@ -46,6 +47,11 @@ TV_NUMBERS = {  # item -> (name, min, max, icon)
     "motion_sensitivity": ("TV motion sensitivity", 1, 3, "mdi:motion-sensor"),
 }
 TV_TIMER = ["off", "5", "15", "30", "60", "120", "240"]  # what the 2022 Frame says Sleep After can be
+
+
+def _short(s):
+    s = redact.text(str(s))  # before the cut: no part of the key is left
+    return s if len(s) <= SHOWN else s[:SHOWN - 1] + "…"
 
 
 def _timer_name(value):
@@ -225,9 +231,9 @@ class Device:
 
     def command(self, topic, payload):
         name = topic[len(BASE) + 1:]
-        log.info("MQTT: %s %s", name, payload)
-        events.add("mqtt", name.rsplit("/", 1)[0], payload, why="Home Assistant (MQTT)")
-        with events.because("Home Assistant (MQTT %s)" % name):
+        log.info("MQTT: %s %s", _short(name), _short(payload))  # cut before it's known to be a command
+        events.add("mqtt", _short(name.rsplit("/", 1)[0]), _short(payload), why="Home Assistant (MQTT)")
+        with events.because("Home Assistant (MQTT %s)" % _short(name)):
             self._command(name, payload)
 
     def _command(self, name, payload):
@@ -264,8 +270,8 @@ class Device:
             elif name.endswith("/set") and name[:-4] in SWITCHES:
                 self.rot.set_settings({name[:-4]: payload == "ON"})
         except (ValueError, TypeError, KeyError) as e:
-            log.info("MQTT: %s %s: %s", name, payload, e)
-            events.add("mqtt", "failed", "%s %s: %s" % (name, payload, e))
+            log.info("MQTT: %s %s: %s", _short(name), _short(payload), _short(e))
+            events.add("mqtt", "failed", "%s %s: %s" % (_short(name), _short(payload), _short(e)))
 
     def _tv(self, item, value):
         self.run_task(self.rot.set_tv_settings({item: value}), "the TV's %s" % item)
