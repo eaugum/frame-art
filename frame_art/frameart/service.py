@@ -25,14 +25,17 @@ per song, in front of everything else. A few minutes after it stops, what was on
 What the add-on's page changes (SETTINGS, and the fixed picture) is kept in settings.json, before the add-on's options.
 """
 import asyncio
+import contextlib
 import copy
 import datetime
+import glob
 import hashlib
 import json
 import logging
 import os
 import random
 import shutil
+import tempfile
 import threading
 import time
 from zoneinfo import ZoneInfo
@@ -57,6 +60,9 @@ MODES = ("shuffle", "category")  # "category" only from older callers: it become
 SAVER = {"watching": "watching", "wantToStart": "want_to_start"}  # Stasera's lists for the screensaver -> the heading
 REPEAT_DAYS_MAX = 365  # how long "shown_at" remembers a picture
 HISTORY = 100  # pictures from the rotation remembered for "Recently shown"
+# Pictures left out ("bad": never + unfit) remembered: years of unfit ones in normal use. Over it the oldest unfit go
+# first (drawn again, they're only found unfit again), the owner's "never" last (AUG-1778)
+BAD_MAX = 10000
 THUMBS = 600  # small copies kept for the add-on's page
 KEY_MAX = sources.KEY_MAX  # characters in a key
 POOL_MAX = sources.POOL_MAX  # keys kept per source
@@ -157,17 +163,114 @@ SETTINGS = {
 SCHEDULE = ("interval_minutes", "morning", "morning_time", "morning_days", "tonight", "tonight_time", "tonight_days")
 
 
+def _write(path, text):
+    """text into path through a temporary file of its own: a save cut short, or two at once, never leave a damaged
+    file (AUG-1778)."""
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with open(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())  # on the disk before the rename: a power cut leaves the old file or the new, never empty
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def _leftovers(path):
+    """Removes the temporary files of saves that were cut short (the add-on stopped while writing)."""
+    for tmp in glob.glob(glob.escape(path) + ".*tmp"):
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _str(v):
+    return isinstance(v, str)
+
+
+def _items(ok):
+    return lambda v: [x for x in v if ok(x)] if isinstance(v, list) else None
+
+
+def _fields(**checks):
+    """A dict that has these fields, each passing its check."""
+    return lambda x: isinstance(x, dict) and all(k in x and ok(x[k]) for k, ok in checks.items())
+
+
+def _only(ok):
+    return lambda v: v if ok(v) else None
+
+
+# state.json's fields: name -> (default, check). The check gives the value made sound, or None when it's of the wrong
+# type; then the field gets its default, or with none it's left out. Items of the wrong type are left out. So a damaged
+# file loses only what's damaged, and the add-on starts (AUG-1778)
+STATE = {
+    "uploaded": ([], _items(_fields(content_id=_str, key=_str))),
+    "recent": ([], _items(_str)),
+    "bad": ([], _items(_str)),
+    "never": ([], _items(_str)),
+    "unfit": ([], _items(_str)),
+    "pools": ({}, _only(lambda v: isinstance(v, dict))),  # each pool is made sound by Rotation
+    "changed": (0, _only(_num)),
+    "made": ({}, _only(lambda v: isinstance(v, dict))),
+    "tried": ({}, lambda v: {k: x for k, x in v.items() if _num(x)} if isinstance(v, dict) else None),
+    "history": ([], _items(_fields(key=_str, label=_str, at=_num))),
+    # Without a default: left out when wrong (shown_at is made again from history)
+    "shown_at": (None, lambda v: {k: x for k, x in v.items() if _num(x)} if isinstance(v, dict) else None),
+    "next": (None, _only(_fields(key=_str, label=_str))),
+    "before": (None, _only(_fields(key=_str, label=lambda x: x is None or _str(x)))),
+    "unseen": (None, _only(_str)),
+    "woke_at": (None, _only(_num)),
+    "slept": (None, _only(_num)),
+}
+
+
+def _within(d):
+    """bad, never and unfit without duplicates, and bad at most BAD_MAX: the oldest unfit go first, then the oldest
+    never. What leaves bad leaves never and unfit too, so the page's counts agree."""
+    for k in ("bad", "never", "unfit"):
+        d[k] = list(dict.fromkeys(d[k]))
+    over = len(d["bad"]) - BAD_MAX
+    if over > 0:
+        never = set(d["never"])
+        drop = [k for k in d["bad"] if k not in never][:over]
+        drop = set(drop + [k for k in d["bad"] if k in never][:over - len(drop)])
+        for k in ("bad", "never", "unfit"):
+            d[k] = [x for x in d[k] if x not in drop]
+
+
 class State:
     def __init__(self, path):
         self.path = path
+        self.lock = threading.RLock()  # one save at a time; also held while bad is changed
+        _leftovers(path)
         try:
             with open(path) as f:
                 self.d = json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            if not isinstance(e, FileNotFoundError):
+                log.warning("state.json couldn't be read (%s); starting afresh", e)
             self.d = {}
-        for k, v in (("uploaded", []), ("recent", []), ("bad", []), ("never", []), ("unfit", []),
-                     ("pools", {}), ("changed", 0), ("made", {}), ("tried", {})):
-            self.d.setdefault(k, v)
+        if not isinstance(self.d, dict):
+            log.warning("state.json isn't an object; starting afresh")
+            self.d = {}
+        for k, (default, check) in STATE.items():
+            v = check(self.d[k]) if k in self.d else None
+            if v is not None:
+                self.d[k] = v
+            elif default is not None:
+                if k in self.d:
+                    log.warning("state.json: %s was of the wrong type; it's set back to its default", k)
+                self.d[k] = copy.deepcopy(default)
+            else:
+                self.d.pop(k, None)
+        _within(self.d)
 
     def __getitem__(self, k):
         return self.d[k]
@@ -176,10 +279,12 @@ class State:
         self.d[k] = v
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(self.d, f, indent=1)
-        os.replace(tmp, self.path)
+        """Safe from the event loop and from threads at once (AUG-1778): one save at a time, so the last one asked for
+        is the one kept, each through a temporary file of its own. json.dumps without indent is the C encoder: it reads
+        the whole state in one go, holding the GIL, so a thread changing the state meanwhile can't break the save, and
+        it's quick on the event loop."""
+        with self.lock:
+            _write(self.path, json.dumps(self.d))
 
 
 class Rotation:
@@ -188,7 +293,6 @@ class Rotation:
         self.settings_path = os.path.join(data_dir, "settings.json")
         self.cfg = dict(cfg, **self._saved())
         self.state = State(os.path.join(data_dir, "state.json"))
-        self.state.d.setdefault("history", [])
         if "shown_at" not in self.state.d:  # when each picture from the rotation was last on the wall; from 0.39.0
             self.state.d["shown_at"] = {h["key"]: h["at"] for h in self.state["history"]}
         self.stasera = Stasera(cfg.get("stasera_url"), data_dir)
@@ -241,6 +345,7 @@ class Rotation:
         self.tv_timer = None  # what it was last seen at ("off", "60" ...)
         self.tv_sensor = None  # the TV's light sensor in Art Mode, as last seen ("on"/"off")
         self.tv_info_path = os.path.join(data_dir, "tv_info.json")  # the TV tab's last answers (AUG-1722)
+        _leftovers(self.tv_info_path)
         self._tv_info = None  # what's in it, once read
         self._from_categories()
 
@@ -1041,14 +1146,17 @@ class Rotation:
         threads.schedule()
         misses = 0
         while True:
-            on = await threads.run(tvmod.powered_on, host, 5)
-            if on and not self._mac():
-                await self._learn_mac()  # for Wake-on-LAN, before it's needed
-            misses = 0 if on else misses + 1
-            if on or misses >= 2 or self.seen["power"] is None:
-                self._seen("power", on)
-                if not on:
-                    self.seen["art_mode"] = None  # known again when the art channel answers
+            try:
+                on = await threads.run(tvmod.powered_on, host, 5)
+                if on and not self._mac():
+                    await self._learn_mac()  # for Wake-on-LAN, before it's needed
+                misses = 0 if on else misses + 1
+                if on or misses >= 2 or self.seen["power"] is None:
+                    self._seen("power", on)
+                    if not on:
+                        self.seen["art_mode"] = None  # known again when the art channel answers
+            except Exception as e:  # a save that fails doesn't end the watching until a restart (AUG-1778)
+                log.warning("watching the TV's power: %s: %s", type(e).__name__, e)
             await asyncio.sleep(POWER_LOOK)
 
     async def _art_event(self, event, data):
@@ -1207,9 +1315,9 @@ class Rotation:
     async def _learn_mac(self):
         """Asks the TV about itself and keeps the answer (the TV tab shows it too); the MAC address, or None."""
         try:
-            got = self._tv_info_saved()
-            got["device"] = await threads.run(tvmod.device, self.cfg["tv_host"], 5)
-            got["device_at"] = time.time()
+            device = await threads.run(tvmod.device, self.cfg["tv_host"], 5)
+            got = self._tv_info_saved()  # after the wait: what was kept meanwhile stays (AUG-1778)
+            got["device"], got["device_at"] = device, time.time()
             self._keep_tv_info(got)
         except Exception as e:
             log.info("couldn't ask the TV for its MAC address (%s: %s)", type(e).__name__, e)
@@ -1510,6 +1618,8 @@ class Rotation:
                     self._tv_info = json.load(f)
             except (OSError, ValueError):
                 self._tv_info = {}
+            if not isinstance(self._tv_info, dict):  # damaged: as if there were none (AUG-1778)
+                self._tv_info = {}
         return copy.deepcopy(self._tv_info)
 
     def off_reason(self):
@@ -1543,43 +1653,47 @@ class Rotation:
         answer = None  # whether the TV answered now; None: not asked
         if fresh and host:
             now = time.time()
+            new = {}  # only what's read now goes back: a report or settings kept while we waited stay (AUG-1778)
             try:
-                got["device"] = await threads.run(tvmod.device, host, 5)
-                got["device_at"] = now
+                new["device"] = await threads.run(tvmod.device, host, 5)
+                new["device_at"] = now
                 answer = True
             except Exception:
                 answer = False
-            on = answer and (got["device"].get("device") or {}).get("PowerState") == "on"
+            on = answer and (new["device"].get("device") or {}).get("PowerState") == "on"
             if on:
                 back = (self.cfg.get("back_app") or "").strip()
                 ids = ((back,) if back and back not in tvmod.APPS else ()) + tvmod.APPS
                 found = await asyncio.gather(*[threads.run(tvmod.app_state, host, a) for a in ids],
                                              return_exceptions=True)
-                got["apps"] = [a for a in found if isinstance(a, dict)]
-                got["apps_at"] = now
+                new["apps"] = [a for a in found if isinstance(a, dict)]
+                new["apps_at"] = now
             if on:
                 try:
-                    got["volume"] = await threads.run(tvmod.volume, host)
-                    got["volume_at"] = now
+                    new["volume"] = await threads.run(tvmod.volume, host)
+                    new["volume_at"] = now
                 except Exception as e:
                     log.info("the TV tab: no volume over UPnP (%s: %s)", type(e).__name__, e)
-            name = ((got.get("device") or {}).get("device") or {}).get("name")
+            name = ((new.get("device") or got.get("device") or {}).get("device") or {}).get("name")
             if self.ha.ready() and (name or self.cfg.get("smartthings_entity")):
                 try:
-                    got["ha"] = await threads.run(self._smartthings, name, now)
-                    got["ha_at"] = now
+                    new["ha"] = await threads.run(self._smartthings, name, now)
+                    new["ha_at"] = now
                 except Exception as e:
                     log.info("the TV tab: nothing from SmartThings in Home Assistant (%s: %s)", type(e).__name__, e)
             if on and now - got.get("art_at", 0) > TV_INFO_FRESH and not self.lock.locked():
                 try:
                     async with self.lock:
                         async with TV(host, os.path.join(self.data, "token.txt")) as tv:
-                            got["art"] = await asyncio.wait_for(tv.info(), TV_INFO_WAIT)
-                    got["art_at"] = time.time()
-                    got.pop("art_error", None)
+                            new["art"] = await asyncio.wait_for(tv.info(), TV_INFO_WAIT)
+                    new["art_at"] = time.time()
                 except Exception as e:
                     log.info("the TV tab: the art channel didn't answer (%s: %s)", type(e).__name__, e)
-                    got["art_error"] = str(e) or type(e).__name__
+                    new["art_error"] = str(e) or type(e).__name__
+            got = self._tv_info_saved()
+            got.update(new)
+            if "art" in new:
+                got.pop("art_error", None)
             self._keep_tv_info(got)
         ours = {u["content_id"] for u in self.state["uploaded"]}
         photos = (got.get("art") or {}).get("my_photos")
@@ -1660,10 +1774,7 @@ class Rotation:
     def _keep_tv_info(self, got):
         self._tv_info = got
         try:
-            tmp = self.tv_info_path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(got, f, indent=1)
-            os.replace(tmp, self.tv_info_path)
+            _write(self.tv_info_path, json.dumps(got, indent=1))
         except OSError as e:
             log.warning("couldn't keep the TV tab's answers (%s)", e)
 
@@ -1727,9 +1838,12 @@ class Rotation:
 
     def _leave_out(self, full, why):
         """Never drawn again: 'never' is the owner's choice, 'unfit' a picture that can't be used. Both are in `bad`."""
-        for k in ("bad", why):
-            if full not in self.state[k]:
-                self.state[k].append(full)
+        with self.state.lock:  # also from the sources' threads (/thumb, pick)
+            for k in ("bad", why):
+                if full not in self.state[k]:
+                    self.state[k].append(full)
+            if len(self.state["bad"]) > BAD_MAX:
+                _within(self.state.d)
 
     def status(self):
         interval = self.interval()
