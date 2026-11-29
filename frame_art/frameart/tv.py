@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import urllib.error
-import urllib.request
 
 from samsungtvws import helper
 from samsungtvws.async_art import SamsungTVAsyncArt
@@ -18,7 +17,7 @@ from samsungtvws.remote import SendRemoteKey
 from websockets.asyncio.client import connect
 from websockets.protocol import State
 
-from . import events, threads
+from . import events, net, threads
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +37,7 @@ APPS = ("3201907018807", "3201910019365", "3201807016597", "9Ur5IzDKqV.TizenYouT
 
 
 READY_SECONDS = 20  # the art app says it's ready within a second or two when it's well
+REST_MAX = 64 * 1024  # bytes in an answer on port 8001 or 9197; the TV's are a few kB (AUG-1776)
 
 
 class ArtAppStuck(Exception):
@@ -301,9 +301,15 @@ class TV:
 
     async def upload(self, jpeg, date=None):
         """date is the image_date the TV keeps with it ("%Y:%m:%d %H:%M:%S"; samsungtvws gives now without one)."""
+        def send():
+            # samsungtvws leaves the wait for image_added of a try that timed out, cancelled, and the next try would
+            # end at once with its CancelledError (AUG-1776)
+            stale = self.art.pending_requests.get("image_added")
+            if stale is not None and stale.done():
+                del self.art.pending_requests["image_added"]
+            return self.art.upload(jpeg, file_type="JPEG", matte="none", portrait_matte="none", date=date, timeout=120)
         # a missing answer to send_image comes before any bytes are sent, so asking again is safe
-        return await self._ask(lambda: self.art.upload(jpeg, file_type="JPEG", matte="none", portrait_matte="none",
-                                                       date=date, timeout=120), wait=180, tries=3)
+        return await self._ask(send, wait=180, tries=3)
 
     async def show(self, content_id, now):
         """Makes it the picture in Art Mode; with now=False it's ready for the next time Art Mode comes on, and
@@ -374,9 +380,10 @@ async def watch(host, token_file, on_event, name="FrameArtWatch"):
 
 
 def _rest(host, method, path, timeout=10):
-    req = urllib.request.Request("http://%s:8001/api/v2/%s" % (host, path), method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read() or b"null")
+    """The REST API on port 8001: at most REST_MAX bytes, all within timeout (AUG-1776)."""
+    body = net.request("http://%s:8001/api/v2/%s" % (host, path), method=method, timeout=timeout, limit=REST_MAX,
+                       headers={"User-Agent": net.USER_AGENT})[1]
+    return json.loads(body or b"null")
 
 
 def device(host, timeout=10):
@@ -392,12 +399,11 @@ _SOAP = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/s
 
 
 def _upnp(host, action, answer, timeout):
-    req = urllib.request.Request("http://%s:9197/upnp/control/RenderingControl1" % host,
-                                 data=_SOAP.format(action).encode(), method="POST",
-                                 headers={"Content-Type": 'text/xml; charset="utf-8"',
-                                          "SOAPACTION": '"urn:schemas-upnp-org:service:RenderingControl:1#%s"' % action})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        got = re.search(r"<%s>([^<]*)</%s>" % (answer, answer), r.read().decode("utf-8", "replace"))
+    body = net.request("http://%s:9197/upnp/control/RenderingControl1" % host, data=_SOAP.format(action).encode(),
+                       method="POST", timeout=timeout, limit=REST_MAX,
+                       headers={"Content-Type": 'text/xml; charset="utf-8"', "User-Agent": net.USER_AGENT,
+                                "SOAPACTION": '"urn:schemas-upnp-org:service:RenderingControl:1#%s"' % action})[1]
+    got = re.search(r"<%s>([^<]*)</%s>" % (answer, answer), body.decode("utf-8", "replace"))
     if not got:
         raise ValueError("no %s in the answer to %s" % (answer, action))
     return got.group(1)

@@ -230,7 +230,7 @@ def app(rotation):
         """Frame TV's report on the TV (AUG-1722), sent when it starts."""
         try:
             rotation.tv_report(await request.json())
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # RecursionError: JSON nested too deep to parse
             return web.json_response({"ok": False, "error": str(e) or "send JSON"}, status=400, headers=CORS)
         return web.json_response({"ok": True}, headers=CORS)
 

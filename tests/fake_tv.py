@@ -18,6 +18,9 @@ Steps that go wrong (AUG-1775), by name in .fail:
     set_artmode      set_artmode_status changes nothing
     artmode_unknown  after a set_artmode_status, get_artmode_status is answered without a value
     artmode_silent   after a set_artmode_status, get_artmode_status isn't answered
+
+Odd answers on port 8001 (AUG-1776): .rest_body, bytes, is sent instead of the REST answer (a list: one each time, the
+last for the rest), .rest_trickle seconds apart byte by byte when it's set.
 """
 import asyncio
 import json
@@ -49,6 +52,7 @@ class FakeTV:
         self._sockets = []
         self.fail = set()  # see the module's doc
         self._set = False  # a set_artmode_status has come
+        self.rest_body, self.rest_trickle = None, 0  # see the module's doc
 
     async def start(self, host="127.0.0.1"):
         app = web.Application()
@@ -85,6 +89,21 @@ class FakeTV:
         return ctx
 
     async def _device(self, request):
+        if self.rest_body is not None and request.url.port == self.rest_port:
+            body = self.rest_body
+            if isinstance(body, list):
+                body = body.pop(0) if len(body) > 1 else body[0]
+            if not self.rest_trickle:
+                return web.Response(body=body, content_type="application/json")
+            r = web.StreamResponse(headers={"Content-Type": "application/json"})
+            await r.prepare(request)
+            try:
+                for i in range(len(body)):
+                    await r.write(body[i:i + 1])
+                    await asyncio.sleep(self.rest_trickle)
+            except ConnectionResetError:  # the client gave up
+                pass
+            return r
         # a 2022 model: samsungtvws then doesn't open the remote channel to fetch a token
         return web.json_response({"device": {"model": "22_FAKE_FRAME", "name": "Fake Frame", "PowerState": "on",
                                              "FrameTVSupport": "true"}})

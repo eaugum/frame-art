@@ -25,6 +25,7 @@ DISCOVERY = "homeassistant"
 AVAILABILITY = BASE + "/status"
 LOOK_SECONDS = 5
 SHOWN = 100  # characters of a message's topic, payload or error that go into the log and the events (AUG-1774)
+PAYLOAD_MAX = 1024  # bytes in a command; Home Assistant's are a few words at most
 PICTURE_WIDTH = 1280  # the image entity: big enough for a card, small enough for MQTT
 ACTIVITIES = ["off", "app", "art", "morning", "tonight", "saver", "music", "unknown"]  # Rotation.activity()
 
@@ -52,6 +53,14 @@ TV_TIMER = ["off", "5", "15", "30", "60", "120", "240"]  # what the 2022 Frame s
 def _short(s):
     s = redact.text(str(s))  # before the cut: no part of the key is left
     return s if len(s) <= SHOWN else s[:SHOWN - 1] + "…"
+
+
+def _number(payload, low, high):
+    """A number command as an int within low..high; ValueError for text, nan, inf, 1e999 and one out of range."""
+    v = float(payload)
+    if not low <= v <= high:  # also nan and inf
+        raise ValueError("not a number from %s to %s" % (low, high))
+    return int(v)
 
 
 def _timer_name(value):
@@ -199,12 +208,13 @@ class Device:
     async def publish_configs(self, client):
         """Discovery."""
         for topic, config in self.configs():
-            await client.publish(topic, json.dumps(config, ensure_ascii=False), retain=True)
+            await client.publish(topic, events._plain(json.dumps(config, ensure_ascii=False)), retain=True)
 
     async def publish_states(self, client):
         for topic, payload in self.states().items():
             if self.sent.get(topic) != payload:
-                await client.publish(topic, payload, retain=True)
+                # a lone surrogate (half an emoji in a picture's title) would stop the publish
+                await client.publish(topic, events._plain(payload), retain=True)
                 self.sent[topic] = payload
         changed = self.rot.state["changed"]
         if changed != self.picture_at:
@@ -255,9 +265,10 @@ class Device:
             elif name == "category/set":
                 self.rot.set_settings({"mode": "category", "category": payload})
             elif name == "interval_minutes/set":
-                self.rot.set_settings({"interval_minutes": int(float(payload))})
+                self.rot.set_settings({"interval_minutes": _number(payload, 5, 1440)})
             elif name.startswith("tv_") and name.endswith("/set") and name[3:-4] in TV_NUMBERS:
-                self._tv(name[3:-4], str(int(float(payload))))
+                _, low, high, _ = TV_NUMBERS[name[3:-4]]
+                self._tv(name[3:-4], str(_number(payload, low, high)))
             elif name == "tv_power/set":
                 if payload == "ON":
                     self.run_task(self.rot.wake_up(), "turning the TV on")
@@ -269,7 +280,7 @@ class Device:
                 self._tv("brightness_sensor_setting", "on" if payload == "ON" else "off")
             elif name.endswith("/set") and name[:-4] in SWITCHES:
                 self.rot.set_settings({name[:-4]: payload == "ON"})
-        except (ValueError, TypeError, KeyError) as e:
+        except Exception as e:  # one odd command (or a full disk) doesn't end the device (AUG-1776)
             log.info("MQTT: %s %s: %s", _short(name), _short(payload), _short(e))
             events.add("mqtt", "failed", "%s %s: %s" % (_short(name), _short(payload), _short(e)))
 
@@ -292,19 +303,34 @@ class Device:
             looker = asyncio.create_task(self.look(client))
             try:
                 async for message in client.messages:
-                    self.command(str(message.topic), message.payload.decode(errors="replace"))
-                    await self.publish_states(client)
+                    if self.take(message):
+                        await self.publish(client)
             finally:
                 looker.cancel()
 
+    def take(self, message):
+        """A command, unless it was kept by the broker (retained): that one is from before, and would be carried out
+        again at every connection (AUG-1776). Too big ones are left out too. Whether it was carried out."""
+        topic, payload = str(message.topic), message.payload
+        if message.retain or len(payload) > PAYLOAD_MAX:
+            why = "a retained command, from before" if message.retain else "more than %d bytes" % PAYLOAD_MAX
+            log.info("MQTT: %s left out: %s", _short(topic), why)
+            events.add("mqtt", "ignored", "%s: %s" % (_short(topic[len(BASE) + 1:]), why), why="Home Assistant (MQTT)")
+            return False
+        self.command(topic, payload.decode(errors="replace"))
+        return True
+
+    async def publish(self, client):
+        try:
+            await self.publish_states(client)
+        except aiomqtt.MqttError:
+            raise
+        except Exception as e:
+            log.warning("MQTT: couldn't publish the state (%s: %s)", type(e).__name__, e)
+
     async def look(self, client):
         while True:
-            try:
-                await self.publish_states(client)
-            except aiomqtt.MqttError:
-                raise
-            except Exception as e:
-                log.warning("MQTT: couldn't publish the state (%s: %s)", type(e).__name__, e)
+            await self.publish(client)
             await asyncio.sleep(LOOK_SECONDS)
 
 

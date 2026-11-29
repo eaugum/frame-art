@@ -9,9 +9,13 @@ import asyncio
 import json
 import logging
 import os
+import time
 
 from . import api, events, i18n, mqtt, threads
 from .service import Rotation
+
+log = logging.getLogger("frameart")
+RESTART_FIRST, RESTART_MAX = 10, 600  # seconds before a job that stopped is started again: doubling, up to the most
 
 
 def main():
@@ -55,26 +59,49 @@ def main():
         asyncio.run(run(rot, cfg, int(cfg.get("api_port", 8099))))
 
 
+async def keep(name, source, job):
+    """job() for as long as the add-on runs (AUG-1776): when it raises, a log line and an event, and it's started
+    again after RESTART_FIRST seconds, twice as long each time it stops again soon, up to RESTART_MAX. A job that
+    returns has nothing to do (no broker, no tv_host) and stays ended; the add-on stopping (cancelled) ends it too."""
+    pause = RESTART_FIRST
+    while True:
+        started = time.monotonic()
+        try:
+            return await job()
+        except (Exception, asyncio.CancelledError) as e:
+            if threads.stopping(e):
+                raise
+            if time.monotonic() - started > RESTART_MAX:
+                pause = RESTART_FIRST  # it ran well for a while
+            try:
+                what = "%s: %s" % (type(e).__name__, e)
+            except Exception:  # an exception that can't say what it is still gets the job started again
+                what = type(e).__name__
+            log.error("%s stopped (%s); starting it again in %g s", name, what, pause, exc_info=True)
+            events.add(source, "restarted", "%s stopped (%s); starting it again in %g s" % (name, what, pause), why="")
+        await asyncio.sleep(pause)
+        pause = min(pause * 2, RESTART_MAX)
+
+
 async def run(rot, cfg, port):
     if port:
         await api.serve(rot, port)
-    device = asyncio.create_task(mqtt.serve(rot, cfg))  # Home Assistant, when there's a broker
-    watcher = asyncio.create_task(rot.watch())  # back to Frame TV when Art Mode goes off
-    power = asyncio.create_task(rot.watch_power())  # the TV on or off, for the event log
-    music = asyncio.create_task(rot.follow())  # Follow the music, from Home Assistant
-    schedule = asyncio.create_task(rot.guard())  # the TV on and off by the week's windows
-    language = asyncio.create_task(i18n.keep(rot.ha))  # Home Assistant's language, with auto
+    jobs = [asyncio.create_task(keep(*job)) for job in (
+        ("MQTT", "mqtt", lambda: mqtt.serve(rot, cfg)),  # Home Assistant, when there's a broker
+        ("Watching Art Mode", "tv", rot.watch),  # back to Frame TV when Art Mode goes off
+        ("Watching the TV's power", "tv", rot.watch_power),  # the TV on or off, for the event log
+        ("Follow the music", "music", rot.follow),  # from Home Assistant
+        ("The schedule", "tv", rot.guard),  # the TV on and off by the week's windows
+        ("Home Assistant's language", "rotation", lambda: i18n.keep(rot.ha)),  # with auto
+    )]
     try:
-        await rot.run()
+        await keep("The rotation", "rotation", rot.run)
     finally:
-        device.cancel()
-        watcher.cancel()
-        power.cancel()
-        music.cancel()
-        schedule.cancel()
-        language.cancel()
+        for job in jobs:
+            job.cancel()
         for pool in (threads.FETCHERS, threads.SCHEDULE):
             pool.shutdown(wait=False, cancel_futures=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

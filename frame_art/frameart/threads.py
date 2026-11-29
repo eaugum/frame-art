@@ -25,3 +25,11 @@ async def run_in(pool, f, *args, **kw):
 async def run(f, *args, **kw):
     """f(*args, **kw) in a thread: the schedule's in the schedule, else asyncio's."""
     return await run_in(_pool.get(), f, *args, **kw)
+
+
+def stopping(e):
+    """Whether e ends the running task: a CancelledError while the task is being cancelled (the add-on stopping). One
+    without, from a library's future that was cancelled before (samsungtvws after a time-out), is an error like any
+    other (AUG-1776)."""
+    task = asyncio.current_task()
+    return isinstance(e, asyncio.CancelledError) and (task is None or task.cancelling() > 0)

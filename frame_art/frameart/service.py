@@ -32,8 +32,10 @@ import glob
 import hashlib
 import json
 import logging
+import math
 import os
 import random
+import re
 import shutil
 import tempfile
 import threading
@@ -79,8 +81,15 @@ TIMER_LOOK = 6 * 3600  # the TV's own Art Mode timer is looked at again this oft
 DEFAULT_UNTIL = {"morning": "10:00", "tonight": "23:00"}  # a window's end before the days were set
 WAKE_WAIT = 90  # seconds the page's "Turn the TV on" waits for the TV to say it's on
 POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event log (AUG-1523)
+MAC_LOOK = 3600  # seconds before the power look asks again for a MAC address the TV's answer lacked (AUG-1776)
 TV_INFO_FRESH = 300  # seconds an answer from the art channel is good for on the TV tab
 TV_INFO_WAIT = 60  # seconds the TV tab waits for the art channel
+# What tv_info.json keeps of each answer (AUG-1776): plain JSON at most TV_DEPTH levels of objects and lists deep (Frame
+# TV's report has 4), and at most this many characters as JSON
+TV_DEPTH = 8
+TV_PARTS = {"device": 16 * 1024, "apps": 64 * 1024, "volume": 1024, "ha": 64 * 1024, "art": 512 * 1024,
+            "report": 10000}
+MAC = re.compile(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}")
 SMARTTHINGS_SECONDS = 3600  # the TV's entities in Home Assistant are looked up again this often
 SEEN = {"power_on": "the TV came on", "power_off": "the TV went off", "art_mode_on": "Art Mode on",
         "art_mode_off": "Art Mode off"}
@@ -231,6 +240,67 @@ STATE = {
 }
 
 
+def _shallow(v, depth=TV_DEPTH):
+    """Raises ValueError when v (parsed JSON) has more than depth objects and lists inside each other."""
+    if isinstance(v, (dict, list)):
+        if depth <= 0:
+            raise ValueError("nested too deep")
+        for x in v.values() if isinstance(v, dict) else v:
+            _shallow(x, depth - 1)
+
+
+def _is(v, kind, *fields):
+    """Whether v is a kind, and each of its fields that's there (and not None) an object or a list as in kind."""
+    return isinstance(v, kind) and all(v.get(f) is None or isinstance(v[f], k) for f, k in fields)
+
+
+def _app(a):
+    return isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("name"), str)
+
+
+def _tv_part(name, v):
+    """v, when tv_info.json may keep it as `name`: within TV_DEPTH and its size in TV_PARTS, and each field that's read
+    of the type it's read as; else ValueError (AUG-1776)."""
+    _shallow(v)
+    if len(json.dumps(v, allow_nan=False)) > TV_PARTS[name]:  # ValueError for NaN and Infinity, which json.loads takes
+        raise ValueError("more than %d characters" % TV_PARTS[name])
+    ok = {
+        "device": lambda: _is(v, dict, ("device", dict)) and _is(v.get("device") or {}, dict, ("wifiMac", str),
+                                                                    ("name", str), ("PowerState", str)),
+        "apps": lambda: isinstance(v, list) and all(_app(a) for a in v),
+        "volume": lambda: isinstance(v, dict),
+        "ha": lambda: _is(v, dict, ("picture_modes", list), ("sound_modes", list)),
+        "art": lambda: _is(v, dict, ("settings", list), ("my_photos", list), ("current", dict))
+        and all(isinstance(x, dict) and isinstance(x.get("item"), str) for x in v.get("settings") or [])
+        and all(isinstance(x, str) for x in v.get("my_photos") or [])
+        and _is(v.get("current") or {}, dict, ("content_id", str)),
+        "report": lambda: _is(v, dict, ("settings", dict))
+        and _is(v.get("settings") or {}, dict, ("db/sp-kpi/power_off_reason", str)),
+    }[name]()
+    if not ok:
+        raise ValueError("not of the shape it's read as")
+    return v
+
+
+def _tv_kept(got):
+    """tv_info.json as it may be kept: the parts in TV_PARTS that pass _tv_part, the times of those, and art_error;
+    anything else is left out, so an answer kept by an older version can't stop the readers (AUG-1776)."""
+    got = got if isinstance(got, dict) else {}
+    out = {}
+    for k in TV_PARTS:
+        try:
+            if k in got:
+                out[k] = _tv_part(k, got[k])
+            at = got.get(k + "_at")
+            if k in out and _num(at) and math.isfinite(at):  # without its part, a time would say it was read
+                out[k + "_at"] = at
+        except (ValueError, OverflowError) as e:  # OverflowError: a time too big for a float
+            log.warning("the TV tab's %s left out: %s", k, e)
+    if isinstance(got.get("art_error"), str):
+        out["art_error"] = got["art_error"][:1000]
+    return out
+
+
 def _within(d):
     """bad, never and unfit without duplicates, and bad at most BAD_MAX: the oldest unfit go first, then the oldest
     never. What leaves bad leaves never and unfit too, so the page's counts agree."""
@@ -347,6 +417,7 @@ class Rotation:
         self.tv_info_path = os.path.join(data_dir, "tv_info.json")  # the TV tab's last answers (AUG-1722)
         _leftovers(self.tv_info_path)
         self._tv_info = None  # what's in it, once read
+        self.mac_asked = 0  # when _learn_mac last kept the TV's answer
         self._from_categories()
 
     def _from_categories(self):
@@ -394,7 +465,7 @@ class Rotation:
                 raise ValueError("unknown setting %s" % k)
             try:
                 clean[k] = SETTINGS[k][1](v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # OverflowError: int(inf)
                 clean[k] = None
             if clean[k] is None:
                 raise ValueError("bad value for %s: %r" % (k, v))
@@ -1183,7 +1254,7 @@ class Rotation:
         while True:
             try:
                 on = await threads.run(tvmod.powered_on, host, 5)
-                if on and not self._mac():
+                if on and not self._mac() and time.time() - self.mac_asked > MAC_LOOK:
                     await self._learn_mac()  # for Wake-on-LAN, before it's needed
                 misses = 0 if on else misses + 1
                 if on or misses >= 2 or self.seen["power"] is None:
@@ -1345,15 +1416,17 @@ class Rotation:
         """The TV's MAC address, as the TV said it on port 8001 (wifiMac), or None."""
         if self._tv_info is None:
             self._tv_info_saved()
-        return ((self._tv_info.get("device") or {}).get("device") or {}).get("wifiMac") or None
+        mac = ((self._tv_info.get("device") or {}).get("device") or {}).get("wifiMac")
+        return mac if isinstance(mac, str) and MAC.fullmatch(mac) else None
 
     async def _learn_mac(self):
         """Asks the TV about itself and keeps the answer (the TV tab shows it too); the MAC address, or None."""
         try:
-            device = await threads.run(tvmod.device, self.cfg["tv_host"], 5)
+            device = _tv_part("device", await threads.run(tvmod.device, self.cfg["tv_host"], 5))
             got = self._tv_info_saved()  # after the wait: what was kept meanwhile stays (AUG-1778)
             got["device"], got["device_at"] = device, time.time()
             self._keep_tv_info(got)
+            self.mac_asked = time.time()  # kept: one without a MAC isn't asked for and written at every power look
         except Exception as e:
             log.info("couldn't ask the TV for its MAC address (%s: %s)", type(e).__name__, e)
         return self._mac()
@@ -1650,10 +1723,8 @@ class Rotation:
         if self._tv_info is None:
             try:
                 with open(self.tv_info_path) as f:
-                    self._tv_info = json.load(f)
-            except (OSError, ValueError):
-                self._tv_info = {}
-            if not isinstance(self._tv_info, dict):  # damaged: as if there were none (AUG-1778)
+                    self._tv_info = _tv_kept(json.load(f))  # damaged parts: as if there were none (AUG-1778, AUG-1776)
+            except (OSError, ValueError, RecursionError):
                 self._tv_info = {}
         return copy.deepcopy(self._tv_info)
 
@@ -1662,20 +1733,25 @@ class Rotation:
         (AUG-1728); None before it has said."""
         if self._tv_info is None:
             self._tv_info_saved()
-        return ((self._tv_info.get("report") or {}).get("settings") or {}).get("db/sp-kpi/power_off_reason")
+        why = ((self._tv_info.get("report") or {}).get("settings") or {}).get("db/sp-kpi/power_off_reason")
+        return why[:255] if isinstance(why, str) else None  # Home Assistant's longest state
 
     def art_settings(self):
         """The TV's Art Mode settings as last read: {item: value}, for Home Assistant."""
         if self._tv_info is None:
             self._tv_info_saved()
-        return {x.get("item"): str(x.get("value")) for x in ((self._tv_info.get("art") or {}).get("settings") or [])
-                if isinstance(x, dict)}
+        return {x["item"]: str(x.get("value")) for x in ((self._tv_info.get("art") or {}).get("settings") or [])}
 
     def _keep_art_settings(self, settings):
         if not isinstance(settings, list):
             return
         got = self._tv_info_saved()
-        got.setdefault("art", {})["settings"] = settings
+        art = dict(got.get("art") or {}, settings=settings)
+        try:
+            got["art"] = _tv_part("art", art)
+        except ValueError as e:
+            log.info("the TV's Art Mode settings aren't kept: %s", e)
+            return
         got["art_at"] = time.time()
         self._keep_tv_info(got)
 
@@ -1690,7 +1766,7 @@ class Rotation:
             now = time.time()
             new = {}  # only what's read now goes back: a report or settings kept while we waited stay (AUG-1778)
             try:
-                new["device"] = await threads.run(tvmod.device, host, 5)
+                new["device"] = _tv_part("device", await threads.run(tvmod.device, host, 5))
                 new["device_at"] = now
                 answer = True
             except Exception:
@@ -1701,18 +1777,18 @@ class Rotation:
                 ids = ((back,) if back and back not in tvmod.APPS else ()) + tvmod.APPS
                 found = await asyncio.gather(*[threads.run(tvmod.app_state, host, a) for a in ids],
                                              return_exceptions=True)
-                new["apps"] = [a for a in found if isinstance(a, dict)]
+                new["apps"] = [a for a in found if _app(a)]
                 new["apps_at"] = now
             if on:
                 try:
-                    new["volume"] = await threads.run(tvmod.volume, host)
+                    new["volume"] = _tv_part("volume", await threads.run(tvmod.volume, host))
                     new["volume_at"] = now
                 except Exception as e:
                     log.info("the TV tab: no volume over UPnP (%s: %s)", type(e).__name__, e)
             name = ((new.get("device") or got.get("device") or {}).get("device") or {}).get("name")
             if self.ha.ready() and (name or self.cfg.get("smartthings_entity")):
                 try:
-                    new["ha"] = await threads.run(self._smartthings, name, now)
+                    new["ha"] = _tv_part("ha", await threads.run(self._smartthings, name, now))
                     new["ha_at"] = now
                 except Exception as e:
                     log.info("the TV tab: nothing from SmartThings in Home Assistant (%s: %s)", type(e).__name__, e)
@@ -1720,7 +1796,7 @@ class Rotation:
                 try:
                     async with self.lock:
                         async with TV(host, os.path.join(self.data, "token.txt")) as tv:
-                            new["art"] = await asyncio.wait_for(tv.info(), TV_INFO_WAIT)
+                            new["art"] = _tv_part("art", await asyncio.wait_for(tv.info(), TV_INFO_WAIT))
                     new["art_at"] = time.time()
                 except Exception as e:
                     log.info("the TV tab: the art channel didn't answer (%s: %s)", type(e).__name__, e)
@@ -1800,14 +1876,17 @@ class Rotation:
         """What Frame TV read on the TV itself (firmware, Tizen, memory, storage, Wi-Fi), sent when it starts and every
         hour; for the TV tab, since the TV's REST API says "Unknown" for the firmware. With Frame TV's service beside it
         (AUG-1728), also settings: the TV's own ECO, power and HDMI-CEC settings, by their vconf keys."""
-        if not isinstance(report, dict) or len(json.dumps(report)) > 10000:
-            raise ValueError("send a JSON object (at most 10 kB)")
+        try:
+            _tv_part("report", report)
+        except ValueError as e:
+            raise ValueError("send a JSON object of at most 10 kB and %d levels, with settings an object (%s)" % (
+                TV_DEPTH, e))
         got = self._tv_info_saved()
         got["report"], got["report_at"] = report, time.time()
         self._keep_tv_info(got)
 
     def _keep_tv_info(self, got):
-        self._tv_info = got
+        got = self._tv_info = _tv_kept(got)  # each part was checked; this is the last word
         try:
             _write(self.tv_info_path, json.dumps(got, indent=1))
         except OSError as e:
@@ -2101,7 +2180,9 @@ class Rotation:
             try:
                 with events.because(why):
                     ok = (await job) is not False
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
+                if threads.stopping(e):
+                    raise
                 # off, away, or busy with something that stops the art app (AirPlay, some apps): never interrupted
                 log.info("Art Mode not answering (%s: %s); trying again in %d min", type(e).__name__, e, RETRY_MINUTES)
                 events.add("tv", "not_answering", "Art Mode not answering (%s: %s); trying again in %d min" % (
