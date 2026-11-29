@@ -343,6 +343,8 @@ class State:
                 self.d[k] = copy.deepcopy(default)
             else:
                 self.d.pop(k, None)
+        # bad is what's left out: never and unfit are always in it, also when bad itself was damaged
+        self.d["bad"] = self.d["bad"] + self.d["never"] + self.d["unfit"]
         _within(self.d)
 
     def __getitem__(self, k):

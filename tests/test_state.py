@@ -303,6 +303,26 @@ class WrongShapeTest(Temp, unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(k, rot.state.d)
         await self.starts()
 
+    async def test_never_and_unfit_stay_left_out_when_bad_is_damaged(self):
+        never, unfit = "My pictures:sample-3.jpg", "My pictures:sample-2.jpg"
+        for bad in (7, "x", None, {"a": 1}):
+            with self.subTest(bad=bad):
+                self.write({"bad": bad, "never": [never], "unfit": [unfit]})
+                rot = self.rotation()
+                self.assertEqual(rot.state["bad"], [never, unfit])
+                rot.pool(rot.sources[0])  # listed, so the gallery has the pictures to offer
+                got = await rot.gallery("My pictures")
+                self.assertEqual([g["key"] for g in got["random"]], ["My pictures:sample-1.jpg"])
+                for _ in range(10):
+                    self.assertEqual(rot.pick()[2], "My pictures:sample-1.jpg")
+
+    async def test_bad_keeps_its_order_and_gets_what_never_and_unfit_add(self):
+        self.write({"bad": ["My pictures:b.jpg", "My pictures:n.jpg"], "never": ["My pictures:n.jpg", "My pictures:m.jpg"],
+                    "unfit": ["My pictures:u.jpg", "My pictures:b.jpg"]})
+        rot = self.rotation()
+        self.assertEqual(rot.state["bad"], ["My pictures:b.jpg", "My pictures:n.jpg", "My pictures:m.jpg",
+                                            "My pictures:u.jpg"])
+
     async def test_a_tv_info_of_the_wrong_shape(self):
         with open(os.path.join(self.data, "tv_info.json"), "w") as f:
             json.dump([], f)
