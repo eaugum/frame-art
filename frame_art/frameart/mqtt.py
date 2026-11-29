@@ -7,6 +7,7 @@ The state is published retained whenever it changes (looked at every few seconds
 or the timer comes along too), and commands from Home Assistant go to the same methods as the add-on's page.
 """
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -24,6 +25,7 @@ BASE = "frame_art"
 DISCOVERY = "homeassistant"
 AVAILABILITY = BASE + "/status"
 LOOK_SECONDS = 5
+OFFLINE_SECONDS = 2  # for "offline" when the add-on stops, within its STOP_SECONDS
 SHOWN = 100  # characters of a message's topic, payload or error that go into the log and the events (AUG-1774)
 PAYLOAD_MAX = 1024  # bytes in a command; Home Assistant's are a few words at most
 PICTURE_WIDTH = 1280  # the image entity: big enough for a card, small enough for MQTT
@@ -293,20 +295,28 @@ class Device:
         will = aiomqtt.Will(AVAILABILITY, "offline", retain=True)
         async with aiomqtt.Client(self.conn["host"], self.conn["port"], username=self.conn.get("username"),
                                   password=self.conn.get("password"), identifier="frame-art", will=will) as client:
-            log.info("MQTT: connected to %s:%s, Frame Art is a device in Home Assistant", self.conn["host"],
-                     self.conn["port"])
-            await self.publish_configs(client)
-            await client.publish(AVAILABILITY, "online", retain=True)
-            self.sent, self.picture_at = {}, None
-            await client.subscribe(BASE + "/+/set")
-            await client.subscribe(BASE + "/+/press")
-            looker = asyncio.create_task(self.look(client))
-            try:
+            looker = None
+            try:  # from the connection on: a stop while subscribing says offline too
+                log.info("MQTT: connected to %s:%s, Frame Art is a device in Home Assistant", self.conn["host"],
+                         self.conn["port"])
+                await self.publish_configs(client)
+                await client.publish(AVAILABILITY, "online", retain=True)
+                self.sent, self.picture_at = {}, None
+                await client.subscribe(BASE + "/+/set")
+                await client.subscribe(BASE + "/+/press")
+                looker = asyncio.create_task(self.look(client))
                 async for message in client.messages:
                     if self.take(message):
                         await self.publish(client)
+            except asyncio.CancelledError:
+                # the add-on stopping: the broker sends the will only when the connection is lost, not on a clean
+                # disconnect, so Home Assistant would go on showing the device as available (AUG-1783)
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(client.publish(AVAILABILITY, "offline", retain=True), OFFLINE_SECONDS)
+                raise
             finally:
-                looker.cancel()
+                if looker:
+                    looker.cancel()
 
     def take(self, message):
         """A command, unless it was kept by the broker (retained): that one is from before, and would be carried out

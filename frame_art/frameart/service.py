@@ -36,7 +36,6 @@ import math
 import os
 import random
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -68,6 +67,7 @@ BAD_MAX = 10000
 THUMBS = 600  # small copies kept for the add-on's page
 KEY_MAX = sources.KEY_MAX  # characters in a key
 POOL_MAX = sources.POOL_MAX  # keys kept per source
+LOOK_STOPPING = 5  # seconds an upload cut short by a stop is looked for in My Photos, within __main__.STOP_SECONDS
 CHANGE_SECONDS = 300  # all a change asks of the sources and Stasera, waits included: a slow one can't hold it longer
 OWN = ("saver", "music")  # pictures of the moment: not in "Recently shown", and not prepared ahead
 MUSIC_LOOK = 4  # seconds between looks at Home Assistant's player
@@ -172,13 +172,14 @@ SETTINGS = {
 SCHEDULE = ("interval_minutes", "morning", "morning_time", "morning_days", "tonight", "tonight_time", "tonight_days")
 
 
-def _write(path, text):
-    """text into path through a temporary file of its own: a save cut short, or two at once, never leave a damaged
-    file (AUG-1778)."""
+def _write(path, data):
+    """data (text or bytes) into path through a temporary file of its own in the same folder: a save cut short (the
+    add-on stopped, a full disk), or two at once, never leave a damaged file (AUG-1778, AUG-1783). path is then, like
+    the temporary file, only for its owner (0600)."""
     fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path) or ".")
     try:
-        with open(fd, "w") as f:
-            f.write(text)
+        with open(fd, "wb" if isinstance(data, bytes) else "w") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())  # on the disk before the rename: a power cut leaves the old file or the new, never empty
         os.replace(tmp, path)
@@ -189,8 +190,10 @@ def _write(path, text):
 
 
 def _leftovers(path):
-    """Removes the temporary files of saves that were cut short (the add-on stopped while writing)."""
-    for tmp in glob.glob(glob.escape(path) + ".*tmp"):
+    """Removes the temporary files of saves to path that were cut short (the add-on stopped while writing); for a
+    folder, those of every file in it."""
+    pattern = os.path.join(glob.escape(path), "*.tmp") if os.path.isdir(path) else glob.escape(path) + ".*tmp"
+    for tmp in glob.glob(pattern):
         with contextlib.suppress(OSError):
             os.remove(tmp)
 
@@ -415,7 +418,8 @@ class Rotation:
         self.tv_timer = None  # what it was last seen at ("off", "60" ...)
         self.tv_sensor = None  # the TV's light sensor in Art Mode, as last seen ("on"/"off")
         self.tv_info_path = os.path.join(data_dir, "tv_info.json")  # the TV tab's last answers (AUG-1722)
-        _leftovers(self.tv_info_path)
+        for path in (self.tv_info_path, self.next_path, self.before_path, self.thumbs, self.stasera.token_path):
+            _leftovers(path)
         self._tv_info = None  # what's in it, once read
         self.mac_asked = 0  # when _learn_mac last kept the TV's answer
         self._from_categories()
@@ -880,8 +884,7 @@ class Rotation:
         if not got:
             got = self.pick()
         if got:
-            with open(self.next_path, "wb") as f:
-                f.write(got[0])
+            _write(self.next_path, got[0])
             self.state["next"] = {"label": got[1], "key": got[2], "made": got[2].split(":")[0] in MADE}
             self.state.save()
         return got
@@ -1046,17 +1049,26 @@ class Rotation:
             cancelled = True
             raise
         finally:
-            found = [content_id] if content_id else []
-            if not content_id:
-                try:  # briefly when stopping
-                    found = sorted(await asyncio.wait_for(tv.dated(date), 5 if cancelled else 20))
-                except Exception as e:
-                    log.info("couldn't look for the picture in My Photos (%s: %s)", type(e).__name__, e)
-            for content_id in found:  # more than one: samsungtvws sent it again
+            if content_id:
                 self._uploaded(content_id, key)
+            else:  # briefly when stopping; a stop that comes while it looks lets it finish (AUG-1783)
+                found = await threads.finishing(self._dated(tv, date, key, LOOK_STOPPING if cancelled else 20),
+                                                LOOK_STOPPING)
+                content_id = found[-1] if found else None
         if not content_id:
             raise RuntimeError("the TV didn't say it got the picture")
         return content_id
+
+    async def _dated(self, tv, date, key, seconds):
+        """Ours in My Photos by its image_date, each recorded (more than one: samsungtvws sent it again)."""
+        try:
+            found = sorted(await asyncio.wait_for(tv.dated(date), seconds))
+        except Exception as e:
+            log.info("couldn't look for the picture in My Photos (%s: %s)", type(e).__name__, e)
+            return []
+        for content_id in found:
+            self._uploaded(content_id, key)
+        return found
 
     def _uploaded(self, content_id, key):
         """Saved before anything else can fail (AUG-1775): a picture of ours is never left on the TV unknown, and a
@@ -1071,7 +1083,8 @@ class Rotation:
         if self.state.d.get("before") or not last or last.startswith("music:") or not os.path.exists(
                 self.showing_path):
             return
-        shutil.copyfile(self.showing_path, self.before_path)
+        with open(self.showing_path, "rb") as f:
+            _write(self.before_path, f.read())
         self.state["before"] = {"key": last, "label": self.state.d.get("showing")}
 
     async def art_mode(self):
@@ -2034,9 +2047,9 @@ class Rotation:
 
     def _keep_thumb(self, full, jpeg):
         os.makedirs(self.thumbs, exist_ok=True)
-        with open(self._thumb_path(full), "wb") as f:
-            f.write(jpeg)
-        files = sorted(os.scandir(self.thumbs), key=lambda e: e.stat().st_mtime)
+        _write(self._thumb_path(full), jpeg)
+        # not another thread's temporary file
+        files = sorted((e for e in os.scandir(self.thumbs) if e.name.endswith(".jpg")), key=lambda e: e.stat().st_mtime)
         for e in files[:max(0, len(files) - THUMBS)]:
             os.remove(e.path)
 

@@ -27,6 +27,19 @@ async def run(f, *args, **kw):
     return await run_in(_pool.get(), f, *args, **kw)
 
 
+async def finishing(coro, seconds):
+    """coro, carried on when the calling task is cancelled meanwhile (the add-on stopping): for up to seconds more,
+    then it's cancelled too, and the cancellation goes on (AUG-1783)."""
+    task = asyncio.ensure_future(coro)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if not task.done():
+            await asyncio.wait({task}, timeout=seconds)
+            task.cancel()
+        raise
+
+
 def stopping(e):
     """Whether e ends the running task: a CancelledError while the task is being cancelled (the add-on stopping). One
     without, from a library's future that was cancelled before (samsungtvws after a time-out), is an error like any

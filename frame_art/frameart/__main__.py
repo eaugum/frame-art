@@ -9,13 +9,19 @@ import asyncio
 import json
 import logging
 import os
+import signal
+import sys
+import threading
 import time
 
 from . import api, events, i18n, mqtt, threads
+from . import tv as tvmod
 from .service import Rotation
 
 log = logging.getLogger("frameart")
 RESTART_FIRST, RESTART_MAX = 10, 600  # seconds before a job that stopped is started again: doubling, up to the most
+STOP_SECONDS = 8  # from SIGTERM to the process gone: within the 10 s the Supervisor (and docker stop) waits, then kills
+JOBS_SECONDS = 3  # for the jobs to end once cancelled, when the rotation ended without a signal
 
 
 def main():
@@ -83,7 +89,49 @@ async def keep(name, source, job):
         pause = min(pause * 2, RESTART_MAX)
 
 
+class Stop:
+    """SIGTERM (the Supervisor stopping, restarting or updating the add-on; docker stop) and SIGINT end run() as a
+    real cancellation (AUG-1783): keep() starts nothing again, and run()'s clean-up runs. Python is the container's
+    PID 1 (init: false), which gets no SIGTERM at all without a handler, so every stop used to end in SIGKILL."""
+
+    def __init__(self):
+        self.at = None  # when the first signal came (time.monotonic())
+        task, loop = asyncio.current_task(), asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self.asked, sig, task)
+
+    def asked(self, sig, task):
+        if self.at is not None:
+            log.info("%s: already stopping", sig.name)
+            return
+        self.at = time.monotonic()
+        log.info("%s: stopping", sig.name)
+        task.cancel()
+        # a clean-up that hangs, or an event loop that's blocked, doesn't keep the add-on from stopping
+        timer = threading.Timer(STOP_SECONDS, self.deadline)
+        timer.daemon = True
+        timer.start()
+
+    def left(self):
+        """Seconds the clean-up may still wait for something, keeping one for the end."""
+        return max(0.0, STOP_SECONDS - 1 - (time.monotonic() - self.at)) if self.at is not None else JOBS_SECONDS
+
+    @staticmethod
+    def deadline():
+        log.warning("not stopped within %d s; stopping anyway", STOP_SECONDS)
+        sys.stderr.flush()
+        os._exit(1)
+
+
+async def _cancel(tasks, seconds):
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=seconds)
+
+
 async def run(rot, cfg, port):
+    stop = Stop()
     if port:
         await api.serve(rot, port)
     jobs = [asyncio.create_task(keep(*job)) for job in (
@@ -96,11 +144,26 @@ async def run(rot, cfg, port):
     )]
     try:
         await keep("The rotation", "rotation", rot.run)
+    except asyncio.CancelledError:
+        if stop.at is None:
+            raise
     finally:
-        for job in jobs:
-            job.cancel()
+        # first the jobs and any change talking to the TV (asked for through the API or MQTT): MQTT says offline, an
+        # upload that was cut short is looked for in My Photos, the TV's channels close. samsungtvws' reader has to go
+        # on for that, so whatever is left (it, requests waiting) is cancelled only after
+        loop, me = asyncio.get_running_loop(), asyncio.current_task()
+        talking = {t for t in tvmod.TALKING if t.get_loop() is loop and not t.done()} - {me}
+        await _cancel(set(jobs) | talking, stop.left())
+        if stop.at is not None:
+            await _cancel(asyncio.all_tasks() - {me}, stop.left())
         for pool in (threads.FETCHERS, threads.SCHEDULE):
             pool.shutdown(wait=False, cancel_futures=True)
+    if stop.at is not None:
+        # not waiting for the threads: one still busy with a source or the network has nothing that must be kept, and
+        # what they write goes through a temporary file, so it's the old file or the new one
+        log.info("stopped")
+        sys.stderr.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":

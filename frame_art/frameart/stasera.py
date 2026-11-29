@@ -23,6 +23,10 @@ class Stasera:
     def __init__(self, url, data_dir, name="Frame Art"):
         self.base = (url or "").rstrip("/")
         self.token_path = os.path.join(data_dir, "stasera_token.txt")
+        try:  # 0.45.0 wrote it readable by all (AUG-1783)
+            os.chmod(self.token_path, 0o600)
+        except OSError:
+            pass  # not linked
         self.name = name
         self.pairing = None  # {code, url, expiresAt} while a code waits for approval
         self._poller = None
@@ -101,8 +105,8 @@ class Stasera:
                     log.info("Stasera: couldn't ask about the code (%s)", e)
                     continue
                 if status == 200 and j and j.get("status") == "approved" and j.get("token"):
-                    with open(self.token_path, "w") as f:
-                        f.write(j["token"])
+                    from .service import _write  # service imports this module
+                    _write(self.token_path, j["token"])  # whole or not at all, and only for the add-on (0600)
                     log.info("Stasera: linked")
                     return
                 if status == 410:

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import urllib.error
+import weakref
 
 from samsungtvws import helper
 from samsungtvws.async_art import SamsungTVAsyncArt
@@ -37,6 +38,9 @@ APPS = ("3201907018807", "3201910019365", "3201807016597", "9Ur5IzDKqV.TizenYouT
 
 
 READY_SECONDS = 20  # the art app says it's ready within a second or two when it's well
+# The tasks in a conversation with the TV: a stop lets them end (an upload cut short looked for in My Photos) before
+# it cancels the rest, samsungtvws' reader among them (AUG-1783)
+TALKING = weakref.WeakSet()
 REST_MAX = 64 * 1024  # bytes in an answer on port 8001 or 9197; the TV's are a few kB (AUG-1776)
 
 
@@ -146,6 +150,7 @@ class TV:
             return False
 
     async def __aenter__(self):
+        TALKING.add(asyncio.current_task())
         if not self.has_token():
             await self.pair()
         self.art = await self._new()
@@ -161,6 +166,8 @@ class TV:
             await self.art.close()
         except Exception:
             pass
+        finally:
+            TALKING.discard(asyncio.current_task())
 
     async def _ask(self, call, wait=30, tries=4):
         """samsungtvws waits 2 s for most answers and asserts when none came; the art app, just started (Art Mode

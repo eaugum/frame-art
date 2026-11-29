@@ -6,7 +6,7 @@ slug: frame_art
 description: A living gallery in The Frame's Art Mode, from museums, NASA and your own photos, with a morning picture and Follow the music
 url: https://github.com/eaugum/frame-art
 arch: [aarch64, amd64]
-init: false
+init: false  # Python is PID 1 and stops cleanly on SIGTERM itself (frameart/__main__.py, AUG-1783)
 startup: application
 boot: auto
 ingress: true
