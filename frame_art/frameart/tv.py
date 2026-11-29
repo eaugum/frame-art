@@ -9,12 +9,14 @@ import urllib.request
 
 from samsungtvws import helper
 from samsungtvws.async_art import SamsungTVAsyncArt
-from samsungtvws.async_connection import SamsungTVWSAsyncConnection
 from samsungtvws.async_remote import SamsungTVWSAsyncRemote
-from samsungtvws.event import (MS_CHANNEL_CLIENT_CONNECT_EVENT, MS_CHANNEL_CLIENT_DISCONNECT_EVENT,
-                               MS_CHANNEL_READY_EVENT)
-from samsungtvws.exceptions import ConnectionFailure
+from samsungtvws.event import (IGNORE_EVENTS_AT_STARTUP, MS_CHANNEL_CLIENT_CONNECT_EVENT,
+                               MS_CHANNEL_CLIENT_DISCONNECT_EVENT, MS_CHANNEL_CONNECT_EVENT, MS_CHANNEL_READY_EVENT,
+                               MS_CHANNEL_UNAUTHORIZED)
+from samsungtvws.exceptions import ConnectionFailure, UnauthorizedError
 from samsungtvws.remote import SendRemoteKey
+from websockets.asyncio.client import connect
+from websockets.protocol import State
 
 from . import events, threads
 
@@ -42,27 +44,65 @@ class ArtAppStuck(Exception):
     pass
 
 
-class _Art(SamsungTVAsyncArt):
+class _Closing:
+    """samsungtvws' open(), but the socket is closed on any failure or interruption: samsungtvws leaves it open when
+    it's interrupted before the TV's ms.channel.connect, while it's only its local (AUG-1775)."""
+
     async def open(self):
+        if self.is_alive():
+            return self.connection
+        tls = {"ssl": helper.get_ssl_context()} if self._is_ssl_connection() else {}
+        connection = await connect(self._format_websocket_url(self.endpoint), open_timeout=self.timeout, **tls)
+        try:
+            await self._handshake(connection)
+        except BaseException:
+            try:
+                await connection.close()
+            except Exception:
+                pass
+            finally:
+                if connection.state is not State.CLOSED:
+                    connection.transport.abort()
+            raise
+        self.connection = connection
+        return connection
+
+    async def _handshake(self, connection):
+        event = None
+        while event is None or event in IGNORE_EVENTS_AT_STARTUP:
+            response = helper.process_api_response(await connection.recv())
+            event = response.get("event", "*")
+            self._websocket_event(event, response)
+        if event == MS_CHANNEL_UNAUTHORIZED:
+            raise UnauthorizedError(response)
+        if event != MS_CHANNEL_CONNECT_EVENT:
+            raise ConnectionFailure(response)
+        self._check_for_token(response)
+
+
+class _Remote(_Closing, SamsungTVWSAsyncRemote):
+    pass
+
+
+class _Art(_Closing, SamsungTVAsyncArt):
+    async def _handshake(self, connection):
         """samsungtvws gives up when anything but ms.channel.ready follows the TV's ms.channel.connect, and waits for
         ever when nothing does. Another client connecting or leaving (HA, a phone, our own watcher) comes in between
         and isn't an answer: skipped. No ready at all means the TV's art app hangs (2026-11-20: from 23:07 until the
         TV was unplugged), and two connections waiting on it then threw each other out every minute."""
-        connection = await SamsungTVWSAsyncConnection.open(self)
+        await super()._handshake(connection)
         while True:
             try:
                 data = await asyncio.wait_for(connection.recv(), READY_SECONDS)
             except asyncio.TimeoutError:
-                await self.close()
                 raise ArtAppStuck("the TV took the connection, but its art app never said it's ready; "
                                   "if it lasts, unplug the TV for 30 s")
             response = helper.process_api_response(data)
             event = response.get("event", "*")
             self._websocket_event(event, response)
             if event == MS_CHANNEL_READY_EVENT:
-                return connection
+                return
             if event not in (MS_CHANNEL_CLIENT_CONNECT_EVENT, MS_CHANNEL_CLIENT_DISCONNECT_EVENT):
-                await self.close()
                 raise ConnectionFailure(response)
             log.debug("another client on the art channel (%s) while waiting for it to be ready", event)
 
@@ -85,7 +125,7 @@ class TV:
         """The art channel never asks "Allow"; it stays silent without a token. The remote control channel asks, and
         its token works for both. No keys are sent."""
         log.info("no token yet: answer 'Allow' for %s on the TV", self.name)
-        remote = SamsungTVWSAsyncRemote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
+        remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
                                         timeout=60)
         try:
             await asyncio.wait_for(remote.start_listening(), 90)
@@ -109,7 +149,11 @@ class TV:
         if not self.has_token():
             await self.pair()
         self.art = await self._new()
-        await asyncio.wait_for(self.art.start_listening(), 90)
+        try:
+            await asyncio.wait_for(self.art.start_listening(), 90)
+        except BaseException:  # __aexit__ isn't called when __aenter__ fails (AUG-1775)
+            await self.__aexit__()
+            raise
         return self
 
     async def __aexit__(self, *exc):
@@ -133,23 +177,29 @@ class TV:
         return await self._ask(self.art.get_artmode) == "on"
 
     async def art_mode_on(self):
-        """Only called when the TV has just said it's on and not in Art Mode, so a short press on power (the
-        fallback) can only go from TV to Art Mode, never switch it off."""
+        """Only called when the TV has just said it's not in Art Mode. A short press on power (the fallback) goes
+        between TV and Art Mode either way, so it's sent only when the TV still says it isn't in Art Mode after
+        set_artmode; not when it doesn't answer, when it may well be in Art Mode (AUG-1775)."""
         events.expect("art_mode_on")
         await asyncio.wait_for(self.art.set_artmode("on"), 30)
-        if await self._settled():
+        now = await self._settled()
+        if now == "on":
             return  # the event log has it from the art channel
+        if now is None:
+            events.add("tv", "art_mode_failed", "the TV doesn't say whether it's in Art Mode after set_artmode; power "
+                       "isn't pressed, as that could switch Art Mode off")
+            raise RuntimeError("the TV didn't say whether it went to Art Mode")
         log.info("set_artmode didn't take; pressing power once")
         events.add("tv", "power_key", "set_artmode didn't take; pressing power once")
         await self._keys([SendRemoteKey.click("KEY_POWER")])
-        if not await self._settled():
+        if await self._settled() != "on":
             events.add("tv", "art_mode_failed", "the TV didn't go to Art Mode, even after power")
             raise RuntimeError("the TV didn't go to Art Mode")
         events.add("tv", "art_mode_on", "Art Mode on, after pressing power")
 
     async def _keys(self, commands):
         """Keys on the remote control channel, which shares the art channel's token."""
-        remote = SamsungTVWSAsyncRemote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
+        remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
                                         timeout=30)
         try:
             await asyncio.wait_for(remote.start_listening(), 40)
@@ -230,14 +280,17 @@ class TV:
         return await self._ask(self.art_settings, wait=15, tries=2)
 
     async def _settled(self):
+        """Art Mode as the TV says it, asked five times 2 s apart: "on" as soon as it says so, else its last answer,
+        "off", or None when that was no answer."""
         for _ in range(5):
             await asyncio.sleep(2)
             try:
-                if await self.in_art_mode():
-                    return True
+                now = await self._ask(self.art.get_artmode)
             except Exception:
-                pass
-        return False
+                now = None
+            if now == "on":
+                break
+        return now if now in ("on", "off") else None
 
     async def slideshow_on(self):
         try:
@@ -246,10 +299,11 @@ class TV:
         except Exception:
             return False
 
-    async def upload(self, jpeg):
+    async def upload(self, jpeg, date=None):
+        """date is the image_date the TV keeps with it ("%Y:%m:%d %H:%M:%S"; samsungtvws gives now without one)."""
         # a missing answer to send_image comes before any bytes are sent, so asking again is safe
         return await self._ask(lambda: self.art.upload(jpeg, file_type="JPEG", matte="none", portrait_matte="none",
-                                                       timeout=120), wait=180, tries=3)
+                                                       date=date, timeout=120), wait=180, tries=3)
 
     async def show(self, content_id, now):
         """Makes it the picture in Art Mode; with now=False it's ready for the next time Art Mode comes on, and
@@ -258,6 +312,12 @@ class TV:
 
     async def my_photos(self):
         return {a["content_id"] for a in await self._ask(lambda: self.art.available(MY_PHOTOS, timeout=20), wait=40)}
+
+    async def dated(self, date):
+        """The pictures in My Photos with this image_date (from upload()). That the real TV lists image_date as it was
+        sent is still to be seen on it; without it, this finds none."""
+        got = await self._ask(lambda: self.art.available(MY_PHOTOS, timeout=20), wait=40)
+        return {a["content_id"] for a in got if a.get("image_date") == date}
 
     async def delete(self, content_ids):
         if content_ids:

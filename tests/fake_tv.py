@@ -3,7 +3,21 @@
 Port 8002 (TLS, a self-made certificate; the client doesn't check it) has the art channel and the REST answer
 samsungtvws asks for when it connects; port 8001 (plain) has the REST answer the add-on's powered_on() reads. An upload
 comes in on a second, plain socket, as the TV does it. Not covered: the remote channel's keys (they're only
-recorded), thumbnails, mattes and the TV's own slideshow. Nothing leaves this machine.
+recorded), thumbnails, mattes and the TV's own slideshow. Nothing leaves this machine. My Photos lists each upload's
+image_date as send_image gave it (what the real TV lists there is to be confirmed on it).
+
+Steps that go wrong (AUG-1775), by name in .fail:
+    connect          the art channel takes the connection and says nothing (no ms.channel.connect)
+    ready            the art channel says ms.channel.connect, but never ms.channel.ready
+    remote_connect   the remote control channel takes the connection and says nothing
+    listen           get_artmode_status is answered with an error (samsungtvws asks it when it starts listening)
+    list             get_content_list (My Photos) is refused
+    upload           send_image is refused: nothing is stored
+    upload_answer    the picture is stored, but image_added never comes
+    select, delete   select_image, delete_image_list are refused
+    set_artmode      set_artmode_status changes nothing
+    artmode_unknown  after a set_artmode_status, get_artmode_status is answered without a value
+    artmode_silent   after a set_artmode_status, get_artmode_status isn't answered
 """
 import asyncio
 import json
@@ -22,15 +36,19 @@ TOKEN = "FAKE-TV-TOKEN-0000"
 
 
 class FakeTV:
-    """started with start(); .uploads, .selected, .deleted and .commands record what it got."""
+    """started with start(); .uploads, .selected, .deleted and .commands record what it got, .connections() says how
+    many websockets are open, .power_keys() how many times power was pressed."""
 
     def __init__(self, art_mode="on", rest_port=8001, ws_port=8002):
         self.art_mode = art_mode
         self.rest_port, self.ws_port = rest_port, ws_port
         self.photos = []  # content_ids, as "MY-C0002"
+        self.dates = {}  # content_id -> image_date, for uploads
         self.uploads, self.selected, self.deleted, self.commands = [], [], [], []
         self.current = None
         self._sockets = []
+        self.fail = set()  # see the module's doc
+        self._set = False  # a set_artmode_status has come
 
     async def start(self, host="127.0.0.1"):
         app = web.Application()
@@ -49,6 +67,12 @@ class FakeTV:
         for ws in list(self._sockets):
             await ws.close()
         await self._runner.cleanup()
+
+    def connections(self):
+        return len(self._sockets)
+
+    def power_keys(self):
+        return len([c for c in self.commands if (c.get("params") or {}).get("DataOfCmd") == "KEY_POWER"])
 
     def _tls(self):
         d = tempfile.mkdtemp(prefix="fake-tv-")
@@ -70,8 +94,9 @@ class FakeTV:
         await ws.prepare(request)
         self._sockets.append(ws)
         art = request.match_info["app"] == "com.samsung.art-app"
-        await ws.send_json({"event": "ms.channel.connect", "data": {"token": TOKEN}})
-        if art:
+        if ("connect" if art else "remote_connect") not in self.fail:
+            await ws.send_json({"event": "ms.channel.connect", "data": {"token": TOKEN}})
+        if art and not self.fail & {"connect", "ready"}:
             await ws.send_json({"event": "ms.channel.ready"})
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
@@ -91,18 +116,29 @@ class FakeTV:
         log.info("fake TV: art request %s", {k: v for k, v in req.items() if k not in ("id", "request_id")})
         self.commands.append(req)
         reply = {"request_id": req.get("request_id"), "id": req.get("id"), "event": name}
-        if name in ("get_artmode_status", "set_artmode_status"):
+        refused = {"get_artmode_status": "listen", "send_image": "upload", "select_image": "select",
+                   "delete_image_list": "delete", "get_content_list": "list"}.get(name)
+        if refused in self.fail:
+            reply.update(event="error", error_code="-1", request_data=json.dumps(req))
+        elif name == "get_artmode_status" and self._set and "artmode_silent" in self.fail:
+            return
+        elif name == "get_artmode_status" and self._set and "artmode_unknown" in self.fail:
+            reply["event"] = "artmode_status"
+        elif name in ("get_artmode_status", "set_artmode_status"):
             if name == "set_artmode_status":
-                self.art_mode = req["value"]
+                self._set = True
+                if "set_artmode" not in self.fail:
+                    self.art_mode = req["value"]
             reply.update(event="artmode_status", value=self.art_mode, status=self.art_mode)
         elif name == "get_content_list":
-            reply["content_list"] = json.dumps([{"content_id": c, "category_id": req.get("category")}
+            reply["content_list"] = json.dumps([dict({"content_id": c, "category_id": req.get("category")},
+                                                     **({"image_date": self.dates[c]} if c in self.dates else {}))
                                                 for c in self.photos])
         elif name == "send_image":
             self._key = "%08x" % random.getrandbits(32)
             reply.update(event="ready_to_use", conn_info=json.dumps(
                 {"ip": "127.0.0.1", "port": self.upload_port, "key": self._key, "secured": False}))
-            self._waiting = ws
+            self._waiting, self._date = ws, req.get("image_date")
         elif name == "select_image":
             self.current = req["content_id"]
             self.selected.append({"content_id": self.current, "show": req.get("show")})
@@ -143,8 +179,11 @@ class FakeTV:
             return
         content_id = "MY_F%04d" % (len(self.uploads) + 1)
         self.photos.append(content_id)
+        self.dates[content_id] = self._date
         self.uploads.append({"content_id": content_id, "bytes": len(body), "file_type": header["fileType"]})
         log.info("fake TV: got a %s upload, %d bytes, as %s", header["fileType"], len(body), content_id)
+        if "upload_answer" in self.fail:
+            return
         await asyncio.sleep(0.05)  # the client starts waiting for image_added once it has written
         await self._waiting.send_json({"event": "d2d_service_message", "data": json.dumps(
             {"event": "image_added", "content_id": content_id})})

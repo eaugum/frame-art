@@ -899,13 +899,11 @@ class Rotation:
                 self.saver = False
             # the same picture again (the screensaver's come round) is chosen where it is, not sent again
             old = next((u for u in reversed(self.state["uploaded"]) if u["key"] == key), None)
-            if old and old["content_id"] in await tv.my_photos():
+            if old and await self._on_tv(tv, old["content_id"]):
                 content_id = old["content_id"]
-                self.state["uploaded"].remove(old)
+                self._uploaded(content_id, key)
             else:
-                content_id = await tv.upload(jpeg)
-            if not content_id:
-                raise RuntimeError("the TV didn't say it got the picture")
+                content_id = await self._upload(tv, jpeg, key)
             if force and not art_mode:
                 await tv.art_mode_on()
                 art_mode = True
@@ -924,7 +922,6 @@ class Rotation:
                 self.state["music_shown"] = key
             else:
                 self.state.d.pop("before", None)  # something newer than what the music came in front of
-            self.state["uploaded"].append({"content_id": content_id, "key": key, "at": int(time.time())})
             self.state["recent"] = (self.state["recent"] + [key])[-RECENT:]
             self.state["changed"] = time.time()
             self.state["showing"] = label
@@ -958,6 +955,44 @@ class Rotation:
                 await self.clean(tv)
             except Exception as e:  # the picture is up; what's left is cleaned next time
                 log.warning("couldn't clean up (%s: %s)", type(e).__name__, e)
+
+    async def _on_tv(self, tv, content_id):
+        try:
+            return content_id in await tv.my_photos()
+        except Exception as e:  # an art app that can't list My Photos still takes pictures
+            log.warning("couldn't list My Photos (%s: %s); sending the picture again", type(e).__name__, e)
+            return False
+
+    async def _upload(self, tv, jpeg, key):
+        """Up to the TV and into state.json at once (AUG-1775). When the upload is cut short or the TV doesn't say
+        what it got, ours is found in My Photos by its image_date, the second it was sent (samsungtvws' format), not
+        by being new there: someone else's picture may have come meanwhile."""
+        date = datetime.datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+        content_id, cancelled = None, False
+        try:
+            content_id = await tv.upload(jpeg, date)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            found = [content_id] if content_id else []
+            if not content_id:
+                try:  # briefly when stopping
+                    found = sorted(await asyncio.wait_for(tv.dated(date), 5 if cancelled else 20))
+                except Exception as e:
+                    log.info("couldn't look for the picture in My Photos (%s: %s)", type(e).__name__, e)
+            for content_id in found:  # more than one: samsungtvws sent it again
+                self._uploaded(content_id, key)
+        if not content_id:
+            raise RuntimeError("the TV didn't say it got the picture")
+        return content_id
+
+    def _uploaded(self, content_id, key):
+        """Saved before anything else can fail (AUG-1775): a picture of ours is never left on the TV unknown, and a
+        retry, also after a restart, chooses it rather than uploading another. The newest last; clean() goes by it."""
+        self.state["uploaded"] = [u for u in self.state["uploaded"] if u["content_id"] != content_id] + [
+            {"content_id": content_id, "key": key, "at": int(time.time())}]
+        self.state.save()
 
     def _keep_before(self):
         """What was on the wall when the music started, to come back to (only the first album's time)."""
