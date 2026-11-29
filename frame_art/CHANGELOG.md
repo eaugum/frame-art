@@ -1,5 +1,17 @@
 # Changes
 
+## 0.46.0
+
+- State is saved safely, and a damaged state file no longer stops the start; the list of pictures left out has a
+  limit (AUG-1778).
+- The event list stays small and readable whatever is sent to it (AUG-1774).
+- A picture is recorded as soon as it is uploaded, so none is left on the TV unknown, and Art Mode presses the power
+  key only when the TV says it is off (AUG-1775).
+- A background job that stops is started again, and MQTT commands are checked; retained commands are ignored
+  (AUG-1776).
+- The add-on stops cleanly within a second, and pictures, thumbnails and the Stasera token are written through a
+  temporary file (AUG-1783).
+
 ## 0.45.0
 
 - Safer fetching: web sources are fetched only from public addresses, and a folder source reads only the pictures it
