@@ -485,6 +485,9 @@ class UploadTest(Temp, unittest.IsolatedAsyncioTestCase):
     """A picture whose file name isn't UTF-8 goes up once and is remembered: the event log after the upload doesn't
     stop the change halfway (AUG-1774)."""
 
+    def rotation(self, **more):  # no morning picture or tonight: a change takes one from the rotation at any hour
+        return super().rotation(**dict({"morning": False, "tonight": False}, **more))
+
     async def test_file_name_that_isnt_utf8(self):
         with open(os.path.join(self.data, "token.txt"), "w") as f:
             f.write(fake_tv.TOKEN)
