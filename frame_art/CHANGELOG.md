@@ -1,5 +1,15 @@
 # Changes
 
+## 0.47.0
+
+- Frame Art remembers the TV it is paired with and connects, sends its token and uploads only to that TV at
+  `tv_host`, following no redirects. If another device answers there, it stops and says so; "This is my TV" on the
+  page accepts a new or reset TV (AUG-1779).
+- The Home Assistant token is checked at start, album covers come only from Spotify or Home Assistant's own picture
+  paths, the Stasera pairing link must be https, and the ingress address counts only inside Home Assistant (AUG-1780).
+- Weather in °F, mph, knots or inches is converted, a second "Link" to Stasera keeps its new code and "Unlink" stops
+  waiting, and `scripts/remote_probe.py` says when it saved a token (AUG-1784).
+
 ## 0.46.0
 
 - State is saved safely, and a damaged state file no longer stops the start; the list of pictures left out has a
