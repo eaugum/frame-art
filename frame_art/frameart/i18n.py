@@ -358,6 +358,18 @@ PAGE = {
     "tv_from_service": "The TV's own settings, as Frame TV read them {when}.",
     "tv_no_service": "The TV's own settings come from Frame TV's service (FrameTVService.tpk): install Frame TV with it.",
     "tv_apps_sum": "{n} installed, {running} running",
+    # Another device on the TV's address (AUG-1779)
+    "stopped": "Stopped",
+    "not_connecting": "not connecting to the TV",
+    "other_device": "Another device answers at {host}.",
+    "other_device_note": "It isn't the TV Frame Art knows ({tv}), so Frame Art doesn't connect or send the TV's token. "
+                         "If you have reset or replaced the TV, accept it.",
+    "this_is_my_tv": "This is my TV",
+    "accept_ask": "Accept the device at {host} as your TV? Frame Art will send it the TV's token.",
+    "accepting": "Accepting the device as your TV …",
+    "tv_known": "Known TV",
+    "tv_known_since": "{id} · since {when}",
+    "tv_known_other": "another device answers now",
 }
 
 _chosen = "auto"  # the option

@@ -29,6 +29,11 @@
            background: var(--accent); padding: 2px 8px; border-radius: 4px; }
   .note { color: var(--dim); margin: 8px 0 0; font-size: 14px; }
   .note:empty { display: none; }
+  .alert { margin: 14px 0 0; padding: 12px 14px; border-radius: 10px; background: #2a1712; border: 1px solid #5a2a1c;
+           font-size: 14px; }
+  .alert b, .row small.warn { color: #e5734a; }
+  .alert code { font-size: 12px; color: #ccc; }
+  .alert .actions { margin-top: 10px; }
 
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
   button { font: inherit; padding: 10px 16px; border: 0; border-radius: 8px; cursor: pointer; background: #2a2a2a;
@@ -174,6 +179,10 @@
   <p class="info" id="info"></p>
   <p class="now"><b id="now-what"></b><span id="now"></span></p>
   <p class="note" id="away-note" data-t="away_note" hidden></p>
+  <div class="alert" id="other" hidden>
+    <b id="other-what"></b><br><span id="other-note"></span>
+    <div class="actions"><button id="accept" class="small yes" data-t="this_is_my_tv"></button></div>
+  </div>
 
   <div class="actions">
     <button id="next" data-t="new_picture"></button>
@@ -317,6 +326,10 @@
   <p class="note" id="sure-note"></p>
   <div class="actions"><button id="sure-yes" class="yes" data-t="never_yes"></button><button id="sure-no" data-t="cancel"></button></div>
 </div></div>
+<div id="accept-ask" class="dialog" hidden><div>
+  <p id="accept-what"></p>
+  <div class="actions"><button id="accept-yes" class="yes" data-t="this_is_my_tv"></button><button id="accept-no" data-t="cancel"></button></div>
+</div></div>
 <script>
   var T = /*STRINGS*/{}, LOCALE = T.locale || "en-GB";
   var DAYS = [1, 2, 3, 4, 5, 6, 7].map(function (d) {  // Monday first; 2024-01-01 was a Monday
@@ -367,7 +380,8 @@
     $("never").hidden = !s.showing_key || !!s.busy || s.wanted === "music";
     $("music").className = (s.settings || {}).music ? "on" : "";
     $("music").title = tr("music_note");
-    busy(!!s.busy || s.wanted === "music");
+    busy(!!s.busy || s.wanted === "music" || !!s.other_tv);
+    $("music").disabled = !!s.other_tv;
     now(s);
     away(s.tv);
 
@@ -403,10 +417,34 @@
       else words = [on ? tr("rotation_words", {n: st.interval_minutes, sources: tr(on === 1 ? "source_one" : "source_other",
         {n: on})}) + (s.next ? tr("next_at", {time: time(s.next)}) : "") : tr("standing")];
     }
+    var other = s.other_tv, known = s.known_tv;
+    if (other) {
+      what = tr("stopped");
+      words = [tr("not_connecting")];
+      $("other-what").textContent = tr("other_device", {host: other.host});
+      $("other-note").innerHTML = "";
+      $("other-note").append.apply($("other-note"), tr("other_device_note").split("{tv}").reduce(function (a, part, n) {
+        return n ? a.concat([el("code", {textContent: named(known)}), part]) : [part];
+      }, []));
+    }
+    $("other").hidden = !other;
     $("now-what").textContent = what;
     $("now").innerHTML = "";
     $("now").append.apply($("now"), words);
   }
+  /** A TV's id, short: "7c:64:56:…:3e"; with its model: "QE55LS03B · 7c:64:56:…:3e". */
+  function shortId(tv) { return tv && tv.id ? tv.id.slice(0, 8) + ":…:" + tv.id.slice(-2) : ""; }
+  function named(tv) { return tv ? [tv.model, shortId(tv)].filter(Boolean).join(" · ") : ""; }
+  // "This is my TV" (AUG-1779): asked first, as the TV's token goes to it
+  $("accept").onclick = function () {
+    $("accept-what").textContent = tr("accept_ask", {host: (last.other_tv || {}).host});
+    $("accept-ask").hidden = false;
+  };
+  $("accept-yes").onclick = function () {
+    $("accept-ask").hidden = true;
+    send("tv/accept?id=" + encodeURIComponent((last.other_tv || {}).id || ""), tr("accepting"));
+  };
+  $("accept-no").onclick = function () { $("accept-ask").hidden = true; };
 
   // The TV out of Art Mode (AUG-1526): the picture is only ready for it. Unknown (just started, or after standby until
   // the art channel answers) says nothing, but keeps what was known for a while, so the mark doesn't blink.
@@ -418,7 +456,7 @@
     else awayAt = Date.now();
     if (Date.now() < awayAfterAsk) state = null;  // just asked for Art Mode: the TV says so in a moment
     awayWas = state;
-    document.querySelector(".frame").className = "frame" + (state ? " away" : "");
+    document.querySelector(".frame").className = "frame" + (state || last.other_tv ? " away" : "");
     $("away").hidden = $("away-note").hidden = !state;
     $("away").textContent = state ? tr(state === "off" ? "away_off" : "away_app") : "";
     $("artmode").hidden = state !== "app";
@@ -1004,6 +1042,12 @@
       [tr("tv_developer"), d.developerMode === undefined ? "" : onOff(d.developerMode === "1")],
       [tr("tv_art_api"), art.api_version]
     ]);
+    if (i.known_tv) {  // the TV Frame Art sends its token to (AUG-1779)
+      var known = el("span", {className: "val", textContent: tr("tv_known_since", {id: shortId(i.known_tv),
+        when: new Date(i.known_tv.at * 1000).toLocaleDateString(LOCALE, {day: "numeric", month: "short"})})});
+      if (i.other_tv) known.append(el("small", {className: "warn", textContent: tr("tv_known_other")}));
+      $("tv-device").append(el("div", {className: "row"}, [el("span", {textContent: tr("tv_known")}), known]));
+    }
 
     var photos = art.my_photos ? art.my_photos.length : null;
     rows($("tv-art"), [

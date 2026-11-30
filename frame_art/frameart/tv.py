@@ -18,7 +18,7 @@ from samsungtvws.remote import SendRemoteKey
 from websockets.asyncio.client import connect
 from websockets.protocol import State
 
-from . import events, net, threads
+from . import events, net
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ READY_SECONDS = 20  # the art app says it's ready within a second or two when it
 # it cancels the rest, samsungtvws' reader among them (AUG-1783)
 TALKING = weakref.WeakSet()
 REST_MAX = 64 * 1024  # bytes in an answer on port 8001 or 9197; the TV's are a few kB (AUG-1776)
+MAC = re.compile(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}")
+_NAMED = set()  # (tv_host, the address the TV named for an upload), logged once (AUG-1779)
 
 
 class ArtAppStuck(Exception):
@@ -50,11 +52,18 @@ class ArtAppStuck(Exception):
 
 class _Closing:
     """samsungtvws' open(), but the socket is closed on any failure or interruption: samsungtvws leaves it open when
-    it's interrupted before the TV's ms.channel.connect, while it's only its local (AUG-1775)."""
+    it's interrupted before the TV's ms.channel.connect, while it's only its local (AUG-1775). verify() comes first
+    each time: the token is in the address it opens (AUG-1779)."""
+
+    def __init__(self, *args, verify=None, **kw):
+        self.verify = verify
+        super().__init__(*args, **kw)
 
     async def open(self):
         if self.is_alive():
             return self.connection
+        if self.verify:
+            await self.verify()
         tls = {"ssl": helper.get_ssl_context()} if self._is_ssl_connection() else {}
         connection = await connect(self._format_websocket_url(self.endpoint), open_timeout=self.timeout, **tls)
         try:
@@ -89,6 +98,21 @@ class _Remote(_Closing, SamsungTVWSAsyncRemote):
 
 
 class _Art(_Closing, SamsungTVAsyncArt):
+    def get_token(self):
+        """Not samsungtvws' model question on port 8002 when it's made, which follows redirects (AUG-1779), nor its
+        pairing for 2024 models: TV.pair() asks for the token."""
+
+    async def _send_art_request(self, request_data, *args, **kw):
+        """The picture goes to tv_host, on the port the TV names, whatever address its answer names (AUG-1779)."""
+        data = await super()._send_art_request(request_data, *args, **kw)
+        if request_data.get("request") == "send_image" and data:
+            conn = json.loads(data["conn_info"])
+            if conn.get("ip") != self.host and (self.host, str(conn.get("ip"))) not in _NAMED:
+                _NAMED.add((self.host, str(conn.get("ip"))))
+                log.info("the TV named %s for the upload; it goes to %s (tv_host)", conn.get("ip"), self.host)
+            data = dict(data, conn_info=json.dumps(dict(conn, ip=self.host)))
+        return data
+
     async def _handshake(self, connection):
         """samsungtvws gives up when anything but ms.channel.ready follows the TV's ms.channel.connect, and waits for
         ever when nothing does. Another client connecting or leaving (HA, a phone, our own watcher) comes in between
@@ -112,25 +136,25 @@ class _Art(_Closing, SamsungTVAsyncArt):
 
 
 async def _art(**kw):
-    """SamsungTVAsyncArt asks the TV for its model with a blocking HTTP request when it's made, which waits for the
-    whole timeout when the TV sleeps; in a thread, so the rest (MQTT's keepalive) goes on meanwhile."""
-    return await threads.run(_Art, **kw)
+    return _Art(**kw)
 
 
 class TV:
-    def __init__(self, host, token_file, name="FrameArt"):
-        self.host, self.token_file, self.name = host, token_file, name
+    def __init__(self, host, token_file, name="FrameArt", verify=None):
+        """verify(): awaited before each connection that sends the token; raises when it mustn't go (AUG-1779)."""
+        self.host, self.token_file, self.name, self.verify = host, token_file, name, verify
 
     async def _new(self):
         # timeout covers the first connection, while someone answers "Allow" on the TV
-        return await _art(host=self.host, port=8002, token_file=self.token_file, name=self.name, timeout=60)
+        return await _art(host=self.host, port=8002, token_file=self.token_file, name=self.name, timeout=60,
+                          verify=self.verify)
 
     async def pair(self):
         """The art channel never asks "Allow"; it stays silent without a token. The remote control channel asks, and
         its token works for both. No keys are sent."""
         log.info("no token yet: answer 'Allow' for %s on the TV", self.name)
         remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
-                                        timeout=60)
+                                        timeout=60, verify=self.verify)
         try:
             await asyncio.wait_for(remote.start_listening(), 90)
         finally:
@@ -207,7 +231,7 @@ class TV:
     async def _keys(self, commands):
         """Keys on the remote control channel, which shares the art channel's token."""
         remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
-                                        timeout=30)
+                                        timeout=30, verify=self.verify)
         try:
             await asyncio.wait_for(remote.start_listening(), 40)
             await remote.send_commands(commands)
@@ -339,13 +363,13 @@ class TV:
 
 # MARK: - Leaving Art Mode (AUG-1494)
 
-async def watch(host, token_file, on_event, name="FrameArtWatch"):
+async def watch(host, token_file, on_event, name="FrameArtWatch", verify=None):
     """Listens on the art channel for good, connecting again when the TV has been away; on_event(sub_event, data)
     for each of the art app's events (art_mode_changed, go_to_standby...), and channel_closed when it stops
     answering. Only listens: it sends nothing but the library's own question about Art Mode when it connects."""
     while True:
         try:
-            art = await _art(host=host, port=8002, token_file=token_file, name=name, timeout=30)
+            art = await _art(host=host, port=8002, token_file=token_file, name=name, timeout=30, verify=verify)
         except Exception as e:
             log.debug("art channel not answering (%s: %s)", type(e).__name__, e)
             await asyncio.sleep(60)
@@ -387,9 +411,9 @@ async def watch(host, token_file, on_event, name="FrameArtWatch"):
 
 
 def _rest(host, method, path, timeout=10):
-    """The REST API on port 8001: at most REST_MAX bytes, all within timeout (AUG-1776)."""
+    """The REST API on port 8001: at most REST_MAX bytes, all within timeout (AUG-1776), no redirects (AUG-1779)."""
     body = net.request("http://%s:8001/api/v2/%s" % (host, path), method=method, timeout=timeout, limit=REST_MAX,
-                       headers={"User-Agent": net.USER_AGENT})[1]
+                       headers={"User-Agent": net.USER_AGENT}, redirects=0)[1]
     return json.loads(body or b"null")
 
 
@@ -397,6 +421,19 @@ def device(host, timeout=10):
     """What the TV says about itself on port 8001 (no token): its name, model, network, PowerState... Raises when it
     doesn't answer."""
     return _rest(host, "GET", "", timeout)
+
+
+def identity(host, timeout=10):
+    """The TV's id from port 8001, without a token (AUG-1779): {id: its Wi-Fi MAC address, model}, or None when the
+    answer has none. Raises when it doesn't answer."""
+    d = device(host, timeout)
+    d = d.get("device") if isinstance(d, dict) else None
+    mac = d.get("wifiMac") if isinstance(d, dict) else None
+    if not isinstance(mac, str) or not MAC.fullmatch(mac):
+        return None
+    model = d.get("modelName") or d.get("model")
+    model = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", model)[:60] if isinstance(model, str) else None  # for the log
+    return {"id": mac.lower().replace("-", ":"), "model": model or None}
 
 
 _SOAP = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
@@ -407,7 +444,7 @@ _SOAP = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/s
 
 def _upnp(host, action, answer, timeout):
     body = net.request("http://%s:9197/upnp/control/RenderingControl1" % host, data=_SOAP.format(action).encode(),
-                       method="POST", timeout=timeout, limit=REST_MAX,
+                       method="POST", timeout=timeout, limit=REST_MAX, redirects=0,
                        headers={"Content-Type": 'text/xml; charset="utf-8"', "User-Agent": net.USER_AGENT,
                                 "SOAPACTION": '"urn:schemas-upnp-org:service:RenderingControl:1#%s"' % action})[1]
     got = re.search(r"<%s>([^<]*)</%s>" % (answer, answer), body.decode("utf-8", "replace"))

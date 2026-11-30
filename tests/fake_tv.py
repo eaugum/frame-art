@@ -21,6 +21,10 @@ Steps that go wrong (AUG-1775), by name in .fail:
 
 Odd answers on port 8001 (AUG-1776): .rest_body, bytes, is sent instead of the REST answer (a list: one each time, the
 last for the rest), .rest_trickle seconds apart byte by byte when it's set.
+
+Another device on the TV's address (AUG-1779): .device has fields added to the REST answer (wifiMac, modelName: its
+id); .redirect, {port: url}, answers GET /api/v2/ on that port with a redirect there; .upload_ip is the address
+send_image names for the upload (127.0.0.1 without it). .tokens records the token each websocket came with.
 """
 import asyncio
 import json
@@ -53,6 +57,7 @@ class FakeTV:
         self.fail = set()  # see the module's doc
         self._set = False  # a set_artmode_status has come
         self.rest_body, self.rest_trickle = None, 0  # see the module's doc
+        self.device, self.redirect, self.upload_ip, self.tokens = {}, {}, None, []  # see the module's doc
 
     async def start(self, host="127.0.0.1"):
         app = web.Application()
@@ -89,6 +94,8 @@ class FakeTV:
         return ctx
 
     async def _device(self, request):
+        if request.url.port in self.redirect:
+            raise web.HTTPFound(self.redirect[request.url.port])
         if self.rest_body is not None and request.url.port == self.rest_port:
             body = self.rest_body
             if isinstance(body, list):
@@ -105,10 +112,11 @@ class FakeTV:
                 pass
             return r
         # a 2022 model: samsungtvws then doesn't open the remote channel to fetch a token
-        return web.json_response({"device": {"model": "22_FAKE_FRAME", "name": "Fake Frame", "PowerState": "on",
-                                             "FrameTVSupport": "true"}})
+        return web.json_response({"device": dict({"model": "22_FAKE_FRAME", "name": "Fake Frame", "PowerState": "on",
+                                                  "FrameTVSupport": "true"}, **self.device)})
 
     async def _channel(self, request):
+        self.tokens.append(request.query.get("token"))
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self._sockets.append(ws)
@@ -156,7 +164,7 @@ class FakeTV:
         elif name == "send_image":
             self._key = "%08x" % random.getrandbits(32)
             reply.update(event="ready_to_use", conn_info=json.dumps(
-                {"ip": "127.0.0.1", "port": self.upload_port, "key": self._key, "secured": False}))
+                {"ip": self.upload_ip or "127.0.0.1", "port": self.upload_port, "key": self._key, "secured": False}))
             self._waiting, self._date = ws, req.get("image_date")
         elif name == "select_image":
             self.current = req["content_id"]

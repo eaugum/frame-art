@@ -12,6 +12,8 @@ GET  /thumb?picture=…  a small copy of a picture (a key from /category)
 GET  /tv       whether the TV is off ({"off": true}), asked of the TV; null while Home Assistant doesn't answer
 POST /tv/on    the TV on with Wake-on-LAN through Home Assistant, then back_app opened, without waiting for the TV's
                turn
+POST /tv/accept?id=<other_tv.id>  "This is my TV" (AUG-1779): the device that answers at tv_host now is the TV Frame
+               Art knows, if it's still the one with that id (409 when another answers by then)
 POST /next     a new picture now; ?art_mode=1 puts the TV in Art Mode too; ?what=morning or ?what=tonight shows
                Morgenbildet or tonight's show instead of one from the rotation. Ends a fixed picture. ?wake=1 (and on
                /show) turns the TV on first (Wake-on-LAN) when it's off.
@@ -219,6 +221,21 @@ def app(rotation):
         events.add("api", "tv_off", "turn the TV off")
         return await act(request, rotation.power_off)
 
+    async def tv_accept(request):
+        wanted = request.query.get("id", "")
+        if not wanted:
+            return web.json_response(dict(rotation.status(), ok=False, error="which device? send ?id= (other_tv.id "
+                                          "in /status)"), status=400, headers=CORS)
+        log.info("asked to accept the device at %s as the TV", rotation.cfg.get("tv_host"))
+        events.add("api", "accept_tv", "this is my TV")
+        try:
+            await rotation.accept_tv(wanted)
+        except Exception as e:  # LookupError: another device answers by now
+            log.info("%s failed (%s: %s)", request.path, type(e).__name__, e)
+            return web.json_response(dict(rotation.status(), ok=False, error=str(e) or type(e).__name__),
+                                     status=409 if isinstance(e, LookupError) else 503, headers=CORS)
+        return web.json_response(dict(rotation.status(), ok=True), headers=CORS)
+
     async def tv(request):
         return web.json_response({"off": await rotation.tv_off()}, headers=CORS)
 
@@ -404,7 +421,7 @@ def app(rotation):
                   web.get("/category", category), web.get("/thumb", thumb), web.get("/tv", tv),
                   web.get("/tv/info", tv_info), web.post("/tv/settings", tv_settings),
                   web.post("/tv/report", tv_report), web.post("/tv/on", tv_on),
-                  web.post("/tv/off", tv_off),
+                  web.post("/tv/off", tv_off), web.post("/tv/accept", tv_accept),
                   web.get("/events", event_log), web.get("/events/export", export), web.post("/event", app_event),
                   web.post("/show", show),
                   web.post("/next", next_), web.post("/artmode", artmode), web.post("/never", never),

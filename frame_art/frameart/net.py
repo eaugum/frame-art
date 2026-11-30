@@ -127,15 +127,16 @@ def _read(r, conn, limit, deadline):
     return body
 
 
-def request(url, data=None, method="GET", headers=None, timeout=60, limit=LIMIT, home=None):
+def request(url, data=None, method="GET", headers=None, timeout=60, limit=LIMIT, home=None, redirects=REDIRECTS):
     """(status, body). Raises urllib.error.HTTPError for 4xx and 5xx, Refused, or what the connection raises.
-    home: the origin the caller trusts, when url came from an answer (by default url's own)."""
+    home: the origin the caller trusts, when url came from an answer (by default url's own). redirects: how many are
+    followed (0 for the TV: whoever answers on its address doesn't send us elsewhere, AUG-1779)."""
     left = limits.left()
     deadline = time.monotonic() + (timeout if left is None else min(timeout, left))
     first = origin(url)
     trusted = origin(home) if home else first
     headers = dict(headers or {})
-    for _ in range(REDIRECTS + 1):
+    for _ in range(redirects + 1):
         scheme, host, port = where = origin(url)
         if scheme not in ("http", "https") or not host:
             raise Refused("only http(s) addresses")
@@ -168,7 +169,7 @@ def request(url, data=None, method="GET", headers=None, timeout=60, limit=LIMIT,
             limits.let_go(len(body))  # not counted while get() waits for Retry-After
             raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, io.BytesIO(body))
         return r.status, body
-    raise Refused("too many redirects")
+    raise Refused("too many redirects" if redirects else "a redirect, not followed")
 
 
 def get(url, params=None, accept=None, timeout=60, headers=None, limit=LIMIT, home=None):

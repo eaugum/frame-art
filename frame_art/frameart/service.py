@@ -35,7 +35,6 @@ import logging
 import math
 import os
 import random
-import re
 import tempfile
 import threading
 import time
@@ -89,7 +88,6 @@ TV_INFO_WAIT = 60  # seconds the TV tab waits for the art channel
 TV_DEPTH = 8
 TV_PARTS = {"device": 16 * 1024, "apps": 64 * 1024, "volume": 1024, "ha": 64 * 1024, "art": 512 * 1024,
             "report": 10000}
-MAC = re.compile(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}")
 SMARTTHINGS_SECONDS = 3600  # the TV's entities in Home Assistant are looked up again this often
 SEEN = {"power_on": "the TV came on", "power_off": "the TV went off", "art_mode_on": "Art Mode on",
         "art_mode_off": "Art Mode off"}
@@ -240,6 +238,8 @@ STATE = {
     "unseen": (None, _only(_str)),
     "woke_at": (None, _only(_num)),
     "slept": (None, _only(_num)),
+    # The TV Frame Art knows (AUG-1779); damaged: as if none, and the next TV that answers is remembered
+    "tv": (None, _only(_fields(id=_str, at=_num, model=lambda x: x is None or _str(x)))),
 }
 
 
@@ -302,6 +302,11 @@ def _tv_kept(got):
     if isinstance(got.get("art_error"), str):
         out["art_error"] = got["art_error"][:1000]
     return out
+
+
+def _named(tv):
+    """A TV as the log says it: model and id."""
+    return " · ".join(x for x in (tv.get("model"), tv["id"]) if x)
 
 
 def _within(d):
@@ -424,6 +429,7 @@ class Rotation:
             _leftovers(path)
         self._tv_info = None  # what's in it, once read
         self.mac_asked = 0  # when _learn_mac last kept the TV's answer
+        self.other = None  # {id, model, at}: another device answers at tv_host (AUG-1779)
         self._from_categories()
 
     def _from_categories(self):
@@ -964,10 +970,64 @@ class Rotation:
             await self._put(*got, force=force, prepared=got[2].split(":")[0] not in OWN)
         return True
 
+    def _tv(self):
+        return TV(self.cfg["tv_host"], os.path.join(self.data, "token.txt"), verify=self._same_tv)
+
+    async def _same_tv(self):
+        """Before the TV's token goes out (AUG-1779): the device at tv_host has to be the TV Frame Art knows, by the
+        id it gives on port 8001. The first one is remembered (trust on first use, like pairing). Raises when it isn't
+        that TV, or when a TV is known and the answer has no id; an answer without one is let through only while none
+        is known. No id read is "the TV doesn't answer", not another device."""
+        host = self.cfg["tv_host"]
+        try:
+            got = await threads.run(tvmod.identity, host)
+        except Exception:
+            self.other = None
+            raise
+        known = self.state.d.get("tv")
+        if not got:
+            self.other = None
+            if known:
+                raise RuntimeError("the device at %s doesn't say its id on port 8001, so it isn't sent the TV's token"
+                                   % host)
+            return
+        if not known:
+            self._know(got, "the first TV that answered there")
+        elif got["id"] != known["id"]:
+            if (self.other or {}).get("id") != got["id"]:
+                text = ("another device answers at %s (%s), not the TV Frame Art knows (%s): not connecting, and not "
+                        "sending it the TV's token; \"This is my TV\" on the add-on's page accepts it" % (
+                            host, _named(got), _named(known)))
+                log.warning(text)
+                events.add("tv", "other_device", text, why="")
+            self.other = dict(got, at=int(time.time()), host=host)
+            raise RuntimeError("another device answers at %s, not the TV Frame Art knows" % host)
+        self.other = None
+
+    def _know(self, got, why):
+        self.state["tv"] = dict(got, at=int(time.time()))
+        self.state.save()
+        log.info("the TV at %s is now %s", self.cfg["tv_host"], _named(got))
+        events.add("tv", "known_tv", "the TV at %s is now %s" % (self.cfg["tv_host"], _named(got)), why=why)
+
+    async def accept_tv(self, wanted):
+        """"This is my TV" (AUG-1779): the device that answers at tv_host now is the TV from now on, if it's the one
+        the page showed (wanted, its id); LookupError when another answers by now."""
+        got = await threads.run(tvmod.identity, self.cfg["tv_host"])
+        if not got:
+            raise RuntimeError("the device at %s doesn't say its id on port 8001" % self.cfg["tv_host"])
+        if got["id"] != wanted.strip().lower():
+            raise LookupError("the device at %s is %s now, not %s: nothing accepted" % (
+                self.cfg["tv_host"], got["id"], wanted))
+        self._know(got, events.why() or "accepted")
+        self.other, self.retry_at = None, 0
+        self.wake.set()  # the rotation tries again now
+        return True
+
     async def _put(self, jpeg, label, key, force, prepared=False):
         """Up to the TV and shown (or ready for Art Mode); raises when the TV doesn't answer."""
         log.info("connecting to the TV for %s", label)
-        async with TV(self.cfg["tv_host"], os.path.join(self.data, "token.txt")) as tv:
+        async with self._tv() as tv:
             art_mode = await tv.in_art_mode()
             if self.saver and not art_mode and not force:
                 log.info("not in Art Mode: the screensaver is over")
@@ -1092,7 +1152,7 @@ class Rotation:
     async def art_mode(self):
         """Art Mode on, with the picture it has."""
         async with self.lock:
-            async with TV(self.cfg["tv_host"], os.path.join(self.data, "token.txt")) as tv:
+            async with self._tv() as tv:
                 if not await tv.in_art_mode():
                     await tv.art_mode_on()
                     log.info("Art Mode on")
@@ -1103,7 +1163,8 @@ class Rotation:
     # MARK: - Leaving Art Mode (AUG-1494)
 
     async def watch(self):
-        await tvmod.watch(self.cfg["tv_host"], os.path.join(self.data, "token.txt"), self._art_event)
+        await tvmod.watch(self.cfg["tv_host"], os.path.join(self.data, "token.txt"), self._art_event,
+                          verify=self._same_tv)
 
     async def start_saver(self, minutes=None):
         """Frame TV's screensaver started: Art Mode on, and the answer, at once (Frame TV waits a minute); then
@@ -1432,7 +1493,7 @@ class Rotation:
         if self._tv_info is None:
             self._tv_info_saved()
         mac = ((self._tv_info.get("device") or {}).get("device") or {}).get("wifiMac")
-        return mac if isinstance(mac, str) and MAC.fullmatch(mac) else None
+        return mac if isinstance(mac, str) and tvmod.MAC.fullmatch(mac) else None
 
     async def _learn_mac(self):
         """Asks the TV about itself and keeps the answer (the TV tab shows it too); the MAC address, or None."""
@@ -1628,9 +1689,9 @@ class Rotation:
             if anything:
                 self.turning_off_until = time.time() + 30
                 with events.because(why):
-                    await TV(host, os.path.join(self.data, "token.txt")).power_off()
+                    await self._tv().power_off()
             else:
-                async with TV(host, os.path.join(self.data, "token.txt")) as tv:
+                async with self._tv() as tv:
                     if not await tv.in_art_mode():
                         self._seen("art_mode", False)
                         return False
@@ -1664,7 +1725,7 @@ class Rotation:
         self.timer_at = time.time() + 600  # until it answers
         off = self.cfg.get("tv_timer_off", True)
         async with self.lock:
-            async with TV(self.cfg["tv_host"], os.path.join(self.data, "token.txt")) as tv:
+            async with self._tv() as tv:
                 value, valid = await tv.motion_timer()
                 if off and value != "off" and "off" in valid:
                     await tv.set_motion_timer("off")
@@ -1810,7 +1871,7 @@ class Rotation:
             if on and now - got.get("art_at", 0) > TV_INFO_FRESH and not self.lock.locked():
                 try:
                     async with self.lock:
-                        async with TV(host, os.path.join(self.data, "token.txt")) as tv:
+                        async with self._tv() as tv:
                             new["art"] = _tv_part("art", await asyncio.wait_for(tv.info(), TV_INFO_WAIT))
                     new["art_at"] = time.time()
                 except Exception as e:
@@ -1829,7 +1890,7 @@ class Rotation:
         for e in (await threads.run(events.since, 0, None, events.LIMIT))[0]:  # may read the file
             if e["source"] == "tv" and e["kind"] in ("power_on", "power_off", "standby", "art_mode_on", "art_mode_off"):
                 last[e["kind"]] = e["at"]
-        return dict(got, answer=answer, gone_at=self.gone_at, busy=self.lock.locked(), app=(self.cfg.get("back_app") or "").strip(),
+        return dict(got, answer=answer, gone_at=self.gone_at, known_tv=self.state.d.get("tv"), other_tv=self.other, busy=self.lock.locked(), app=(self.cfg.get("back_app") or "").strip(),
                     tv_timer_off=self.cfg.get("tv_timer_off", True),
                     power=self.seen["power"], art_mode=False if self.seen["power"] is False else self.seen["art_mode"],
                     last=last,
@@ -1940,7 +2001,7 @@ class Rotation:
         if not await threads.run(tvmod.powered_on, host, 5):
             raise RuntimeError("the TV is off")
         async with self.lock:
-            async with TV(host, os.path.join(self.data, "token.txt")) as tv:
+            async with self._tv() as tv:
                 settings = None
                 for name, value in clean.items():
                     was = (known.get(name) or {}).get("value")
@@ -2012,6 +2073,7 @@ class Rotation:
                 "saver": self.saver, "showing_key": self.showing_key(),
                 "home_entity": self.home_entity(), "sleep_entity": self.cfg.get("sleep_entity") or "",
                 "tv_timer": self.tv_timer, "tv_sensor": self.tv_sensor,
+                "known_tv": self.state.d.get("tv"), "other_tv": self.other,
                 "window": {"kind": w[0], "from": w[1].strftime("%H:%M"),
                            "until": w[2].strftime("%H:%M") if w[2] else None}
                 if (w := self.window_now()) else None,
@@ -2199,9 +2261,13 @@ class Rotation:
                 if threads.stopping(e):
                     raise
                 # off, away, or busy with something that stops the art app (AirPlay, some apps): never interrupted
-                log.info("Art Mode not answering (%s: %s); trying again in %d min", type(e).__name__, e, RETRY_MINUTES)
-                events.add("tv", "not_answering", "Art Mode not answering (%s: %s); trying again in %d min" % (
-                    type(e).__name__, e, RETRY_MINUTES), why=why)
+                if self.other:  # another device answers: its other_device event has said so once (AUG-1779)
+                    log.debug("not connecting: %s; trying again in %d min", e, RETRY_MINUTES)
+                else:
+                    log.info("Art Mode not answering (%s: %s); trying again in %d min", type(e).__name__, e,
+                             RETRY_MINUTES)
+                    events.add("tv", "not_answering", "Art Mode not answering (%s: %s); trying again in %d min" % (
+                        type(e).__name__, e, RETRY_MINUTES), why=why)
                 ok = False
             if not ok:
                 self.retry_at = time.time() + RETRY_MINUTES * 60

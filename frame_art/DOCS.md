@@ -293,7 +293,21 @@ The rest are closed until you open them (the page remembers which), with the gis
   timer or light sensor...), how long the screen has been on in all, Auto Power Off, energy saving, ambient light
   detection, off without a signal, network standby, the sleep timer and HDMI-CEC.
 - **Apps**: the streaming apps it has, in front, running or closed.
-- **About the TV**: name, model, firmware, system, memory, storage, network, Wi-Fi signal, language and Developer Mode.
+- **About the TV**: name, model, firmware, system, memory, storage, network, Wi-Fi signal, language and Developer Mode,
+  and the **Known TV**: the TV Frame Art sends its token to, and since when.
+
+**Another device on the TV's address.** Frame Art remembers the TV by its Wi-Fi MAC address, which the TV gives on port
+8001 without a token: the first time it answers, as when it's paired (upgrading keeps nothing to compare with, so the
+TV is remembered then). Before every connection that sends the TV's token, it asks again. When another device answers
+at `tv_host`, Frame Art stops: it doesn't connect, send the token or upload pictures, and the page says "Another device
+answers at …". If the TV has been reset or replaced, press **This is my TV** there (or `POST /tv/accept`); the device
+that answers now is then the TV. When port 8001 doesn't answer, or answers without a MAC address, nothing is sent
+either: the TV counts as not answering, and Frame Art tries again as usual. This keeps the token from a device that
+has taken the TV's address by chance or on purpose, but a device that copies the TV's MAC address from port 8001 first
+isn't told apart. Nor is one that sits between Frame Art and the TV: the id is read on port 8001, on a connection of its
+own, before the token goes out on port 8002, so such a device can pass the TV's answer on without knowing the MAC
+address. Calls to the TV don't follow redirects, and pictures are uploaded to `tv_host` whatever address the
+TV names for them.
 
 What only the TV itself can read comes from Frame TV (with `art_url` set), when it starts and every hour: the firmware,
 Tizen and Chromium versions, memory, storage and the Wi-Fi signal, and, with Frame TV's small service beside it
@@ -529,6 +543,7 @@ still work when the key is in the `Authorization` header.
 | `POST /tv/settings` | The TV's Art Mode settings, e.g. `{"brightness": 6}` (`brightness`, `color_temperature`, `motion_sensitivity`, `motion_timer`, `brightness_sensor_setting`); answers as `GET /tv/info` |
 | `POST /tv/on` | The TV on with Wake-on-LAN through Home Assistant, then `back_app` opened. Doesn't wait for the TV's turn, so it answers while the add-on waits for a sleeping TV |
 | `POST /tv/off` | Turns the TV off by holding power, whatever it shows; nothing when it's off already |
+| `POST /tv/accept?id=…` | "This is my TV": the device that answers at `tv_host` now is the TV Frame Art sends its token to (`known_tv` in `/status`), if its id is still `id` (`other_tv.id` in `/status`, the device that answered); 409 when another answers by then |
 | `POST /next` | A new picture now. `?art_mode=1` turns on Art Mode too, `?what=morning` or `?what=tonight` shows that picture, and `?wake=1` turns the TV on first when it's off. Ends a fixed picture |
 | `POST /artmode` | Art Mode on, with the picture it has |
 | `POST /never` | The picture on the wall is never shown again, and another comes; only for a picture from a source (`showing_key` in `/status`). `?picture=…` is a key from `/category` instead, and the wall only changes if that picture is on it |
@@ -557,6 +572,8 @@ add-on's page shows the day's events. Every change of picture is in the log.
   prompt. The token it gets is saved in `/data/token.txt`; delete it to ask again.
 - **`Art Mode not answering … trying again`:** the TV is off, busy with AirPlay, or not on that address. Frame Art tries
   again every 5 minutes. If the address has changed, give the TV a fixed one in your router.
+- **`another device answers at …`:** the device at `tv_host` isn't the TV Frame Art knows, so it gets nothing. Check
+  that the TV still has its fixed address. If you have reset or replaced the TV, press "This is my TV" on the page.
 - **The picture doesn't change:** the rotation waits while the TV is off or out of Art Mode. The add-on's page says so,
   and the Debug tab says when it started waiting, and why. A fixed picture also stays until the next morning picture.
 - **The picture changes by itself as well:** the log says `the TV's own slideshow is on`. Turn it off in Art Mode on the
