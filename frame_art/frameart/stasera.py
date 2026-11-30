@@ -87,11 +87,14 @@ class Stasera:
         if status != 200 or not isinstance(j, dict) or not j.get("secret"):
             raise RuntimeError("%s/tv/pair/start answered %s; stasera_url should be https://www.stasera.app"
                                % (self.base, status))
-        self.pairing = {"code": j["code"], "url": j["url"], "expiresAt": j["expiresAt"]}
+        url = j.get("url")  # a link on the add-on's page: https or none, never javascript: or data:
+        url = url if isinstance(url, str) and url.isprintable() and url.lower().startswith("https://") else None
+        code = "".join(c for c in str(j["code"]) if c.isprintable())  # shown and logged: no line breaks
+        self.pairing = {"code": code, "url": url, "expiresAt": j["expiresAt"]}
         if self._poller:
             self._poller.cancel()
         self._poller = asyncio.create_task(self._poll(j["secret"], j["expiresAt"]))
-        log.info("Stasera: approve code %s at %s", j["code"], j["url"])
+        log.info("Stasera: approve code %s at %s", code, url or "Stasera")
         return self.pairing
 
     async def _poll(self, secret, expires_at):

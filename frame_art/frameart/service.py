@@ -1511,6 +1511,8 @@ class Rotation:
         """Wake-on-LAN to the TV, sent by Home Assistant: the add-on's own network doesn't reach the home network's
         broadcast. Raises when it can't; the MAC address when it's sent. Tested 17.11.2026: on from standby in a
         second."""
+        if not self.ha.ready():
+            raise RuntimeError(music.OFF + ", so it can't send Wake-on-LAN")
         mac = self._mac() or await self._learn_mac()
         if not mac:
             raise RuntimeError("the TV's MAC address isn't known yet; it's read from the TV the first time it answers")

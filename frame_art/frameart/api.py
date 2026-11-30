@@ -66,7 +66,9 @@ CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET
         "Access-Control-Allow-Headers": "Content-Type, Authorization"}
 APP_EVENTS = 100  # at most this many from Frame TV in one call
 N_MAX = 64  # characters in Frame TV's own id for an event (n)
-INGRESS = "172.30.32.2"  # the Supervisor, when the page is opened in Home Assistant
+# The Supervisor, when the page is opened in Home Assistant. Run on its own, there's no Supervisor, and anyone on the
+# network may have that address: then no address goes without the key
+INGRESS = "172.30.32.2" if os.environ.get("SUPERVISOR_TOKEN") else ""
 
 
 def api_key(cfg, data_dir):
@@ -140,7 +142,7 @@ def app(rotation):
     events.scrub()
 
     def ingress(request):
-        return request.remote == INGRESS
+        return bool(INGRESS) and request.remote == INGRESS
 
     def picture_of(request):
         """The picture a call is about: ?picture=, or ?key= from callers before AUG-1777 when the API's key came

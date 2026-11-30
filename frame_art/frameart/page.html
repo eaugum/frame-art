@@ -584,7 +584,8 @@
       // "Approve the code {code} in {stasera}.", with the code in bold and Stasera a link
       tr("stasera_approve").split(/(\{code\}|\{stasera\})/).forEach(function (bit) {
         st.append(bit === "{code}" ? el("b", {textContent: p.code}) :
-          bit === "{stasera}" ? el("a", {href: p.url, target: "_blank", textContent: "Stasera"}) : bit);
+          bit !== "{stasera}" ? bit : /^https:\/\//i.test(p.url) ? el("a", {href: p.url, target: "_blank",
+            rel: "noopener noreferrer", textContent: "Stasera"}) : "Stasera");
       });
     } else st.textContent = tr("stasera_unlinked");
     $("link").textContent = tr(s.stasera === "linked" ? "unlink" : "link");

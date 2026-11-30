@@ -420,7 +420,9 @@ what you're watching and want to start in Stasera come next, in turn; otherwise 
 With "Follow the music" on (it's off by default), the album cover comes on the wall when Spotify plays: big, on a
 surface in the cover's colours, with the song, the artist and the album. The player is read from Home Assistant (the
 Spotify or SpotifyPlus integration, the first `media_player.spotify*` that plays), so no Spotify key is needed. The
-picture changes for each song.
+picture changes for each song. The cover is taken only from Spotify's picture server (`https://i.scdn.co/image/…`) or
+Home Assistant's own picture of the player (`/api/media_player_proxy/…`); a player with another address gets no
+picture, and the log says so once.
 
 It goes in front of everything else, but doesn't turn on Art Mode by itself. Three minutes after the music stops, the
 picture from before comes back. "Only when someone is home" follows the music only when `home_entity` (`zone.home` by default) says someone is home;
@@ -612,7 +614,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 `options.json` has the same options as `config.yaml`; outside Home Assistant, `ha_url` and `ha_token` give it access
-to Home Assistant. The token, the state and the next picture end up next to it (`--data` for another folder).
+to Home Assistant. `ha_token` is the token alone: spaces and line breaks at its ends are dropped, but with one inside
+it, the parts from Home Assistant are off, and the log says so. The token, the state and the next picture end up next to it (`--data` for another
+folder). Without the Supervisor, every call to the API needs `api_key`, whatever address it comes from.
 
 `../scripts/` has test scripts for troubleshooting the TV: `probe.py` (Art Mode, the current picture, the pictures on
 the TV), `upload_test.py` (uploads a 4K test picture), `remote_probe.py` (the remote control channel and its prompt)
