@@ -116,10 +116,18 @@ class Stasera:
                     break
             log.info("Stasera: the code ran out")
         finally:
-            self.pairing = None
-            self._poller = None
+            if self._poller is asyncio.current_task():  # not one that a newer link() or an unlink() replaced
+                self.pairing = None
+                self._poller = None
 
     def unlink(self):
+        """Forgets the token and any code waiting for approval. Also called from a worker thread (a 401)."""
+        poller, self.pairing, self._poller = self._poller, None, None
+        if poller:
+            try:
+                poller.get_loop().call_soon_threadsafe(poller.cancel)
+            except RuntimeError:  # the loop is closed
+                pass
         try:
             os.remove(self.token_path)
         except OSError:
