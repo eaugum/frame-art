@@ -1024,6 +1024,12 @@ class Rotation:
         self.wake.set()  # the rotation tries again now
         return True
 
+    def _another(self, device):
+        """Whether an answer from port 8001 is another device's than the TV Frame Art knows (AUG-1779): it isn't kept,
+        so Wake-on-LAN doesn't get its MAC address and the TV tab keeps the TV's."""
+        known = self.state.d.get("tv")
+        return bool(known) and (tvmod.id_of(device) or {}).get("id") != known["id"]
+
     async def _put(self, jpeg, label, key, force, prepared=False):
         """Up to the TV and shown (or ready for Art Mode); raises when the TV doesn't answer."""
         log.info("connecting to the TV for %s", label)
@@ -1499,9 +1505,10 @@ class Rotation:
         """Asks the TV about itself and keeps the answer (the TV tab shows it too); the MAC address, or None."""
         try:
             device = _tv_part("device", await threads.run(tvmod.device, self.cfg["tv_host"], 5))
-            got = self._tv_info_saved()  # after the wait: what was kept meanwhile stays (AUG-1778)
-            got["device"], got["device_at"] = device, time.time()
-            self._keep_tv_info(got)
+            if not self._another(device):
+                got = self._tv_info_saved()  # after the wait: what was kept meanwhile stays (AUG-1778)
+                got["device"], got["device_at"] = device, time.time()
+                self._keep_tv_info(got)
             self.mac_asked = time.time()  # kept: one without a MAC isn't asked for and written at every power look
         except Exception as e:
             log.info("couldn't ask the TV for its MAC address (%s: %s)", type(e).__name__, e)
@@ -1844,12 +1851,13 @@ class Rotation:
             now = time.time()
             new = {}  # only what's read now goes back: a report or settings kept while we waited stay (AUG-1778)
             try:
-                new["device"] = _tv_part("device", await threads.run(tvmod.device, host, 5))
-                new["device_at"] = now
+                device = _tv_part("device", await threads.run(tvmod.device, host, 5))
                 answer = True
+                if not self._another(device):  # else nothing more is asked of it
+                    new["device"], new["device_at"] = device, now
             except Exception:
                 answer = False
-            on = answer and (new["device"].get("device") or {}).get("PowerState") == "on"
+            on = ((new.get("device") or {}).get("device") or {}).get("PowerState") == "on"
             if on:
                 back = (self.cfg.get("back_app") or "").strip()
                 ids = ((back,) if back and back not in tvmod.APPS else ()) + tvmod.APPS

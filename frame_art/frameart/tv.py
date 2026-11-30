@@ -426,8 +426,12 @@ def device(host, timeout=10):
 def identity(host, timeout=10):
     """The TV's id from port 8001, without a token (AUG-1779): {id: its Wi-Fi MAC address, model}, or None when the
     answer has none. Raises when it doesn't answer."""
-    d = device(host, timeout)
-    d = d.get("device") if isinstance(d, dict) else None
+    return id_of(device(host, timeout))
+
+
+def id_of(answer):
+    """The id in an answer from port 8001: {id, model}, or None when it has none."""
+    d = answer.get("device") if isinstance(answer, dict) else None
     mac = d.get("wifiMac") if isinstance(d, dict) else None
     if not isinstance(mac, str) or not MAC.fullmatch(mac):
         return None

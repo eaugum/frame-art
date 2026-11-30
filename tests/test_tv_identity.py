@@ -188,6 +188,39 @@ class Identity(Base):
         self.assertEqual(rot.status()["known_tv"]["id"], MAC)
         self.assertEqual(info["other_tv"]["id"], OTHER)
 
+    def kept_mac(self):
+        with open(os.path.join(self.data, "tv_info.json")) as f:
+            return ((json.load(f).get("device") or {}).get("device") or {}).get("wifiMac")
+
+    async def test_another_device_doesnt_replace_the_tvs_kept_answer(self):
+        """The TV tab and the MAC look keep the known TV's port-8001 answer while another device answers there, so
+        Wake-on-LAN wakes the TV; after "This is my TV" the next read keeps the new one's."""
+        self.state(tv={"id": MAC, "model": "QE55LS03B", "at": 1})
+        rot = self.rotation()
+        await rot.tv_info(fresh=True)
+        self.assertEqual((self.kept_mac(), rot._mac()), (MAC.upper(), MAC.upper()))
+        tokens = list(self.tv.tokens)
+        self.other_device()
+        with self.assertRaises(Exception), self.assertLogs("frameart.service", "WARNING"):
+            await rot.change(art_mode=True)
+        info = await rot.tv_info(fresh=True)
+        self.assertEqual(info["other_tv"]["id"], OTHER)  # the tab still warns
+        self.assertNotEqual(info["device"]["device"].get("modelName"), "Not a TV")
+        self.assertEqual(await rot._learn_mac(), MAC.upper())
+        self.assertEqual(self.kept_mac(), MAC.upper(), "tv_info.json has the other device's answer")
+        self.assertEqual(self.rotation()._mac(), MAC.upper())  # after a restart too
+        self.assertEqual(self.tv.tokens, tokens, "the other device got the TV's token")
+        self.assertTrue(await rot.accept_tv(OTHER))
+        await rot.tv_info(fresh=True)
+        self.assertEqual((self.kept_mac(), rot._mac()), (OTHER, OTHER))
+
+    async def test_the_mac_look_doesnt_learn_another_devices_mac(self):
+        self.state(tv={"id": MAC, "model": "QE55LS03B", "at": 1})
+        self.other_device()
+        rot = self.rotation()
+        self.assertIsNone(await rot._learn_mac())
+        self.assertFalse(os.path.exists(os.path.join(self.data, "tv_info.json")) and self.kept_mac())
+
     async def test_this_is_my_tv(self):
         """Only with the key (or through ingress), and only the device the page showed (its id): then it's the TV, and
         it works again."""

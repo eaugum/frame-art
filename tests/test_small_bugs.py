@@ -167,6 +167,7 @@ class LinkTest(Temp, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.st.pairing)
 
 
+@unittest.skipUnless(os.path.exists(PROBE), "scripts/ isn't here: an exported copy packs only frame_art and tests")
 class ProbeTest(unittest.IsolatedAsyncioTestCase):
     async def probe(self, token, old=None):
         tv = fake_tv.FakeTV()
