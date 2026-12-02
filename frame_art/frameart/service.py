@@ -1169,8 +1169,7 @@ class Rotation:
     # MARK: - Leaving Art Mode (AUG-1494)
 
     async def watch(self):
-        await tvmod.watch(self.cfg["tv_host"], os.path.join(self.data, "token.txt"), self._art_event,
-                          verify=self._same_tv)
+        await tvmod.watch(self.cfg["tv_host"], self._art_event, verify=self._same_tv)
 
     async def start_saver(self, minutes=None):
         """Frame TV's screensaver started: Art Mode on, and the answer, at once (Frame TV waits a minute); then

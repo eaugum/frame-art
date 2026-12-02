@@ -25,6 +25,10 @@ last for the rest), .rest_trickle seconds apart byte by byte when it's set.
 Another device on the TV's address (AUG-1779): .device has fields added to the REST answer (wifiMac, modelName: its
 id); .redirect, {port: url}, answers GET /api/v2/ on that port with a redirect there; .upload_ip is the address
 send_image names for the upload (127.0.0.1 without it). .tokens records the token each websocket came with.
+
+Other clients on the art channel (AUG-1893): as on the real TV, ms.channel.connect lists the clients, the TV's own with
+isHost: true, and a d2d_service_message a client emits "to": "broadcast" reaches every other client, with the sender's
+id in "from". The art app's own messages come from HOST_ID; .say() sends one of its events to every client.
 """
 import asyncio
 import json
@@ -40,6 +44,7 @@ from aiohttp import WSMsgType, web
 log = logging.getLogger(__name__)
 
 TOKEN = "FAKE-TV-TOKEN-0000"
+HOST_ID = "f0c67539-9958-44e-94df-9fa44d3d252c"  # the art app's client: the real TV's id has a 3-digit group too
 
 
 class FakeTV:
@@ -54,6 +59,7 @@ class FakeTV:
         self.uploads, self.selected, self.deleted, self.commands = [], [], [], []
         self.current = None
         self._sockets = []
+        self._ids = {}  # art channel websocket -> its client id
         self.fail = set()  # see the module's doc
         self._set = False  # a set_artmode_status has come
         self.rest_body, self.rest_trickle = None, 0  # see the module's doc
@@ -121,8 +127,13 @@ class FakeTV:
         await ws.prepare(request)
         self._sockets.append(ws)
         art = request.match_info["app"] == "com.samsung.art-app"
+        me = "%08x-0000-4000-8000-%012x" % (random.getrandbits(32), random.getrandbits(48))
+        if art:
+            self._ids[ws] = me
+        clients = [{"id": HOST_ID, "isHost": True, "deviceName": "Smart Device", "attributes": {"name": None}}] + [
+            {"id": i, "isHost": False, "attributes": {"name": "client"}} for i in self._ids.values()]
         if ("connect" if art else "remote_connect") not in self.fail:
-            await ws.send_json({"event": "ms.channel.connect", "data": {"token": TOKEN}})
+            await ws.send_json({"event": "ms.channel.connect", "data": {"id": me, "token": TOKEN, "clients": clients}})
         if art and not self.fail & {"connect", "ready"}:
             await ws.send_json({"event": "ms.channel.ready"})
         async for msg in ws:
@@ -132,11 +143,21 @@ class FakeTV:
             params = body.get("params") or {}
             if art and params.get("event") == "art_app_request":
                 await self._art_request(ws, json.loads(params["data"]))
+            elif art and params.get("event") == "d2d_service_message" and params.get("to") == "broadcast":
+                for other in [o for o in self._ids if o is not ws]:
+                    await other.send_json({"event": "d2d_service_message", "data": params.get("data"), "from": me})
             else:
                 self.commands.append(body)
                 log.info("fake TV: %s got %s", request.match_info["app"], body)
         self._sockets.remove(ws)
+        self._ids.pop(ws, None)
         return ws
+
+    async def say(self, event, **data):
+        """One of the art app's own events (art_mode_changed...) to every client on the art channel."""
+        for ws in list(self._ids):
+            await ws.send_json({"event": "d2d_service_message", "data": json.dumps(dict(data, event=event)),
+                                "from": HOST_ID})
 
     async def _art_request(self, ws, req):
         name = req["request"]
@@ -192,7 +213,7 @@ class FakeTV:
                 {"item": "brightness_sensor_setting", "value": "off"}])
         elif name == "get_device_info":
             reply.update(model="22_FAKE_FRAME", device_name="Fake Frame")
-        await ws.send_json({"event": "d2d_service_message", "data": json.dumps(reply)})
+        await ws.send_json({"event": "d2d_service_message", "data": json.dumps(reply), "from": HOST_ID})
 
     async def _receive(self, reader, writer):
         """An upload: 4 bytes of header length, the header (JSON), then fileLength bytes."""
@@ -213,4 +234,4 @@ class FakeTV:
             return
         await asyncio.sleep(0.05)  # the client starts waiting for image_added once it has written
         await self._waiting.send_json({"event": "d2d_service_message", "data": json.dumps(
-            {"event": "image_added", "content_id": content_id})})
+            {"event": "image_added", "content_id": content_id}), "from": HOST_ID})

@@ -10,7 +10,7 @@ import weakref
 from samsungtvws import helper
 from samsungtvws.async_art import SamsungTVAsyncArt
 from samsungtvws.async_remote import SamsungTVWSAsyncRemote
-from samsungtvws.event import (IGNORE_EVENTS_AT_STARTUP, MS_CHANNEL_CLIENT_CONNECT_EVENT,
+from samsungtvws.event import (D2D_SERVICE_MESSAGE_EVENT, IGNORE_EVENTS_AT_STARTUP, MS_CHANNEL_CLIENT_CONNECT_EVENT,
                                MS_CHANNEL_CLIENT_DISCONNECT_EVENT, MS_CHANNEL_CONNECT_EVENT, MS_CHANNEL_READY_EVENT,
                                MS_CHANNEL_UNAUTHORIZED)
 from samsungtvws.exceptions import ConnectionFailure, UnauthorizedError
@@ -53,7 +53,8 @@ class ArtAppStuck(Exception):
 class _Closing:
     """samsungtvws' open(), but the socket is closed on any failure or interruption: samsungtvws leaves it open when
     it's interrupted before the TV's ms.channel.connect, while it's only its local (AUG-1775). verify() comes first
-    each time: the token is in the address it opens (AUG-1779)."""
+    each time: the remote control channel has the token in its address, and the art channel gets the picture
+    (AUG-1779)."""
 
     def __init__(self, *args, verify=None, **kw):
         self.verify = verify
@@ -98,6 +99,45 @@ class _Remote(_Closing, SamsungTVWSAsyncRemote):
 
 
 class _Art(_Closing, SamsungTVAsyncArt):
+    """Takes the art app's messages only from the TV's own client (AUG-1893): any device on the network can connect
+    to the art channel, also without a token, and broadcast a d2d_service_message to every client. The TV puts the
+    sender's id in "from" itself, and lists its own client with isHost: true. It connects without the token: the
+    channel does all the same without one, and it lists the clients' tokens to every new client."""
+    _hosts = ()
+    _strangers = ()
+    _SSL_URL_FORMAT = "wss://{host}:{port}/api/v2/channels/{app}?name={name}"  # samsungtvws' has &token=None
+
+    def _websocket_event(self, event, response):
+        data = response.get("data")
+        if event == MS_CHANNEL_CONNECT_EVENT and isinstance(data, dict):
+            self._hosts = {c.get("id") for c in data.get("clients") or () if isinstance(c, dict) and c.get("isHost")}
+            self._strangers = set()
+        elif event == MS_CHANNEL_CLIENT_CONNECT_EVENT and isinstance(data, dict) and data.get("isHost"):
+            self._hosts = set(self._hosts) | {data.get("id")}
+        elif event == MS_CHANNEL_CLIENT_DISCONNECT_EVENT and isinstance(data, dict):
+            self._hosts = set(self._hosts) - {data.get("id")}
+        super()._websocket_event(event, response)
+
+    def from_tv(self, event, response):
+        """False for a d2d_service_message from another client than the TV's own."""
+        if event != D2D_SERVICE_MESSAGE_EVENT:
+            return True
+        sender = response.get("from")
+        if not isinstance(sender, str):
+            sender = repr(sender)[:40]
+        elif sender in self._hosts:
+            return True
+        if sender not in self._strangers and len(self._strangers) < 10:  # once each, a few at most
+            self._strangers = set(self._strangers) | {sender}
+            log.warning("ignored a message on the art channel from another client than the TV (%s)",
+                        sender[:40])
+        return False
+
+    async def _do_start_listening(self, callback, connection):
+        def only_the_tv(event, response):
+            return callback(event, response) if self.from_tv(event, response) else None
+        return await super()._do_start_listening(callback and only_the_tv, connection)
+
     def get_token(self):
         """Not samsungtvws' model question on port 8002 when it's made, which follows redirects (AUG-1779), nor its
         pairing for 2024 models: TV.pair() asks for the token."""
@@ -130,6 +170,8 @@ class _Art(_Closing, SamsungTVAsyncArt):
             self._websocket_event(event, response)
             if event == MS_CHANNEL_READY_EVENT:
                 return
+            if not self.from_tv(event, response):
+                continue
             if event not in (MS_CHANNEL_CLIENT_CONNECT_EVENT, MS_CHANNEL_CLIENT_DISCONNECT_EVENT):
                 raise ConnectionFailure(response)
             log.debug("another client on the art channel (%s) while waiting for it to be ready", event)
@@ -141,17 +183,16 @@ async def _art(**kw):
 
 class TV:
     def __init__(self, host, token_file, name="FrameArt", verify=None):
-        """verify(): awaited before each connection that sends the token; raises when it mustn't go (AUG-1779)."""
+        """verify(): awaited before each connection to the TV; raises when it mustn't go (AUG-1779)."""
         self.host, self.token_file, self.name, self.verify = host, token_file, name, verify
 
     async def _new(self):
         # timeout covers the first connection, while someone answers "Allow" on the TV
-        return await _art(host=self.host, port=8002, token_file=self.token_file, name=self.name, timeout=60,
-                          verify=self.verify)
+        return await _art(host=self.host, port=8002, name=self.name, timeout=60, verify=self.verify)
 
     async def pair(self):
-        """The art channel never asks "Allow"; it stays silent without a token. The remote control channel asks, and
-        its token works for both. No keys are sent."""
+        """The remote control channel asks "Allow" and gives the token its keys need; the art channel needs none
+        (AUG-1893). No keys are sent."""
         log.info("no token yet: answer 'Allow' for %s on the TV", self.name)
         remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
                                         timeout=60, verify=self.verify)
@@ -229,7 +270,7 @@ class TV:
         events.add("tv", "art_mode_on", "Art Mode on, after pressing power")
 
     async def _keys(self, commands):
-        """Keys on the remote control channel, which shares the art channel's token."""
+        """Keys on the remote control channel, with the token pair() got."""
         remote = _Remote(host=self.host, port=8002, token_file=self.token_file, name=self.name,
                                         timeout=30, verify=self.verify)
         try:
@@ -363,13 +404,13 @@ class TV:
 
 # MARK: - Leaving Art Mode (AUG-1494)
 
-async def watch(host, token_file, on_event, name="FrameArtWatch", verify=None):
+async def watch(host, on_event, name="FrameArtWatch", verify=None):
     """Listens on the art channel for good, connecting again when the TV has been away; on_event(sub_event, data)
     for each of the art app's events (art_mode_changed, go_to_standby...), and channel_closed when it stops
     answering. Only listens: it sends nothing but the library's own question about Art Mode when it connects."""
     while True:
         try:
-            art = await _art(host=host, port=8002, token_file=token_file, name=name, timeout=30, verify=verify)
+            art = await _art(host=host, port=8002, name=name, timeout=30, verify=verify)
         except Exception as e:
             log.debug("art channel not answering (%s: %s)", type(e).__name__, e)
             await asyncio.sleep(60)

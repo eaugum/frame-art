@@ -1,5 +1,10 @@
 # Changes
 
+## 0.47.1
+
+- Frame Art takes the art channel's messages only from the TV itself, and connects to it without the token
+  (AUG-1893).
+
 ## 0.47.0
 
 - Frame Art remembers the TV it is paired with and connects, sends its token and uploads only to that TV at

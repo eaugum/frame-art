@@ -137,7 +137,7 @@ class Identity(Base):
     async def test_first_time_from_0_46_0_data_remembers_the_tv(self):
         self.state()
         self.assertTrue(await self.rotation().change(art_mode=True))
-        self.assertEqual(self.tv.tokens, [fake_tv.TOKEN])
+        self.assertEqual(self.tv.tokens, [None])  # the art channel, without the token (AUG-1893)
         known = self.saved().get("tv") or {}
         self.assertEqual((known.get("id"), known.get("model")), (MAC, "QE55LS03B"))
         self.assertEqual(self.saved()["recent"][0], "My pictures:sample-1.jpg")  # the rest is kept
@@ -158,7 +158,7 @@ class Identity(Base):
         await asyncio.sleep(2)
         watching.cancel()
         self.assertIn(self.tv.connections(), (0, 1))
-        self.assertEqual(set(self.tv.tokens), {fake_tv.TOKEN})
+        self.assertEqual(set(self.tv.tokens), {None, fake_tv.TOKEN})  # the token only for keys (AUG-1893)
         self.assertGreaterEqual(len(self.tv.tokens), 5)  # change, Art Mode, off (art and remote), watch
         self.assertIsNone(rot.status().get("other_tv"))
 
@@ -251,7 +251,7 @@ class Identity(Base):
         self.assertEqual((got["known_tv"]["id"], self.saved()["tv"]["id"]), (OTHER, OTHER))
         self.assertEqual(self.tv.tokens, [])
         self.assertTrue(await rot.change(art_mode=True))
-        self.assertEqual(self.tv.tokens, [fake_tv.TOKEN])
+        self.assertEqual(self.tv.tokens, [None])
         with open(os.path.join(self.data, "events.jsonl")) as f:
             log = f.read()
         accepted = [json.loads(line) for line in log.splitlines() if '"known_tv"' in line]
@@ -327,7 +327,7 @@ class Identity(Base):
         self.assertEqual(self.tv.tokens, [])
         self.assertIsNone(rot.status()["other_tv"])  # not "another device": the TV doesn't answer
         self.assertTrue(await rot.change(art_mode=True))  # answering again, it goes on
-        self.assertEqual(self.tv.tokens, [fake_tv.TOKEN])
+        self.assertEqual(self.tv.tokens, [None])  # the art channel, without the token (AUG-1893)
 
     async def test_a_damaged_known_tv_is_trusted_again(self):
         self.state(tv={"id": ["not", "an", "id"]})
