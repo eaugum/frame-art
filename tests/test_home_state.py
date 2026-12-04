@@ -193,3 +193,35 @@ class ListenTest(Temp, unittest.TestCase):
         self.step(rot, "on", {"key": "music:a"}, clock)
         clock.return_value += service.MUSIC_GRACE + 1
         self.assertFalse(self.step(rot, "off", {"key": "music:a"}, clock))
+
+
+class MadeOverTest(Temp, unittest.TestCase):
+    """The TV on at night after a day off: this morning's picture gives way to the rotation at once."""
+
+    def make(self, at, last):
+        rot = self.rotation()
+        rot.now = lambda: at.replace(tzinfo=rot.zone)
+        rot.state["recent"] = [last]
+        rot.state["changed"] = time.time() - 18 * 3600
+        rot.state["made"]["morning"] = at.date().isoformat()
+        rot.seen["power"] = False
+        rot._seen("power", True)
+        return rot
+
+    def test_morning_picture_at_night_changes_now(self):
+        rot = self.make(NIGHT, "morning:2026-11-23")
+        self.assertLess(rot.change_at(), time.time())
+
+    def test_rotation_picture_gets_its_interval(self):
+        rot = self.make(NIGHT, "folder:a.jpg")
+        self.assertGreater(rot.change_at(), time.time())
+
+    def test_morning_picture_in_its_window_stays(self):
+        rot = self.make(datetime.datetime(2026, 11, 24, 8, 0), "morning:2026-11-24")
+        self.assertGreater(rot.change_at(), time.time())
+
+    def test_unseen_morning_picture_stays(self):
+        rot = self.rotation()
+        rot.now = lambda: NIGHT.replace(tzinfo=rot.zone)
+        rot.state["recent"], rot.state["unseen"] = ["morning:2026-11-23"], "morning"
+        self.assertFalse(rot._made_over())

@@ -1256,11 +1256,20 @@ class Rotation:
         self.wake.set()
 
     def _count_from_now(self, why):
-        """The picture on the wall gets a whole interval from now, rather than changing the moment it's seen."""
+        """The picture on the wall gets a whole interval from now, rather than changing the moment it's seen. Not
+        Morgenbildet or tonight's show once its time is over: the rotation takes over at once."""
+        if self._made_over():
+            return
         self.counts_from = time.time()
         if self.waiting:
             self.waiting = False
             events.add("rotation", "counts", "a new picture in %g min" % (self.interval() / 60), why=why)
+
+    def _made_over(self):
+        """The picture on the wall is Morgenbildet or tonight's show, seen, and its time is over (not held, not
+        fixed): the TV coming on at night after a day off shouldn't bring back this morning's picture."""
+        kind = (self.state["recent"][-1] if self.state["recent"] else "").split(":", 1)[0]
+        return kind in MADE and not self.state.d.get("unseen") and not self.fixed() and not self.held()
 
     def change_at(self):
         """When the rotation changes the picture next."""

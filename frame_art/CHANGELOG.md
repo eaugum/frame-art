@@ -1,5 +1,10 @@
 # Changes
 
+## 0.47.2
+
+- When the TV comes on after the morning picture's or tonight's time is over (home late at night after a day
+  with the TV off), the rotation changes the picture at once instead of showing the old one for a whole interval.
+
 ## 0.47.1
 
 - Frame Art takes the art channel's messages only from the TV itself, and connects to it without the token
