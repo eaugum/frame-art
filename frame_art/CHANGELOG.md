@@ -1,5 +1,10 @@
 # Changes
 
+## 0.47.4
+
+- From Art Mode, Frame Art leaves Art Mode before holding power, the one way that turns the TV off since firmware
+  1722; holding power in Art Mode only made the screen blink (AUG-1920).
+
 ## 0.47.3
 
 - When holding power leaves the TV on, Frame Art tries three other ways at once (again on a new connection, held

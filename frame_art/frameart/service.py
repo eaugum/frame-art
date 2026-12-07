@@ -80,9 +80,9 @@ TIMER_LOOK = 6 * 3600  # the TV's own Art Mode timer is looked at again this oft
 DEFAULT_UNTIL = {"morning": "10:00", "tonight": "23:00"}  # a window's end before the days were set
 WAKE_WAIT = 90  # seconds the page's "Turn the TV on" waits for the TV to say it's on
 POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event log (AUG-1523)
-# When holding power for 3 s leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode
-# off first). Since firmware 1722 (December 2026) the first way often fails for hours; the event log says which of
-# these works (AUG-1920).
+# When the first try leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode off
+# first). Since firmware 1722 (December 2026) holding power in Art Mode fails, so the first try leaves Art Mode
+# before holding power, and the last way here is skipped then (AUG-1920).
 OFF_LOOK = 3  # seconds between asking whether the TV has gone off, ten times
 OFF_WAYS = (("held 3 s again, on a new connection", 3, False), ("held 5 s", 5, False),
             ("Art Mode off first, then held 3 s", 3, True))
@@ -1710,23 +1710,34 @@ class Rotation:
         host = self.cfg["tv_host"]
         async with self.lock:
             if anything:
-                self.turning_off_until = time.time() + 30
-                with events.because(why):
-                    await self._tv().power_off()
+                try:
+                    async with self._tv() as tv:
+                        in_art = await tv.in_art_mode()
+                except Exception:
+                    in_art = False  # no answer on the art channel: holding power is still worth a try
             else:
                 async with self._tv() as tv:
                     if not await tv.in_art_mode():
                         self._seen("art_mode", False)
                         return False
-                    self.turning_off_until = time.time() + 30
-                    with events.because(why):
-                        await tv.power_off()
+                in_art = True
+            self.turning_off_until = time.time() + 40
+            with events.because(why):
+                if in_art:
+                    # Since firmware 1722 holding power in Art Mode only blinks the screen; out of Art Mode first
+                    # works (AUG-1920).
+                    async with self._tv() as tv:
+                        await tv.art_mode_off()
+                    await asyncio.sleep(OFF_LOOK)
+                await self._tv().power_off()
         log.info("turned the TV off: %s", why)
-        events.add("tv", "turned_off", "turned the TV off%s: %s" % ("" if anything else " from Art Mode", why),
-                   why=why)
+        events.add("tv", "turned_off", "turned the TV off%s: %s" % (
+            " from Art Mode, leaving Art Mode first" if in_art else "", why), why=why)
         if await self._gone_off(host):
             return True
         for n, (how, seconds, art_off) in enumerate(OFF_WAYS, 2):
+            if art_off and in_art:
+                continue  # the first try did that
             log.info("the TV is still on after holding power; try %d: %s", n, how)
             try:
                 async with self.lock:
@@ -1747,7 +1758,7 @@ class Rotation:
             events.add("tv", "turn_off_try", "the TV is still on after try %d: %s" % (n, how), why=why)
         log.info("the TV is still on after holding power")
         events.add("tv", "turn_off_failed", "the TV is still on after holding power, tried %d ways; trying again in "
-                   "%d min" % (len(OFF_WAYS) + 1, RETRY_MINUTES), why=why)
+                   "%d min" % (len(OFF_WAYS) + (0 if in_art else 1), RETRY_MINUTES), why=why)
         self.off_retry_at = time.time() + RETRY_MINUTES * 60
         return False
 
