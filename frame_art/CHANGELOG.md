@@ -1,5 +1,10 @@
 # Changes
 
+## 0.47.3
+
+- When holding power leaves the TV on, Frame Art tries three other ways at once (again on a new connection, held
+  5 s, Art Mode off first) and the event log says which one worked (AUG-1920).
+
 ## 0.47.2
 
 - When the TV comes on after the morning picture's or tonight's time is over (home late at night after a day

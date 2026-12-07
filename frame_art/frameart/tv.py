@@ -282,11 +282,16 @@ class TV:
             except Exception:
                 pass
 
-    async def power_off(self):
+    async def power_off(self, seconds=3):
         """The TV to standby: power held for 3 s, as Home Assistant does for The Frame (a short press only goes
         between Art Mode and TV). From Art Mode, or from anything when nobody's home."""
         events.expect("power_off")
-        await self._keys(SendRemoteKey.hold("KEY_POWER", 3))
+        await self._keys(SendRemoteKey.hold("KEY_POWER", seconds))
+
+    async def art_mode_off(self):
+        """Out of Art Mode through the art channel, for turn_off's last try (AUG-1920)."""
+        events.expect("art_mode_off")
+        await asyncio.wait_for(self.art.set_artmode("off"), 30)
 
     async def motion_timer(self):
         """The TV's own Art Mode timer ("Sleep After"): (value, valid values), e.g. ("60", ["off", "5", ...])."""

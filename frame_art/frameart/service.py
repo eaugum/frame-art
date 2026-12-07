@@ -80,6 +80,12 @@ TIMER_LOOK = 6 * 3600  # the TV's own Art Mode timer is looked at again this oft
 DEFAULT_UNTIL = {"morning": "10:00", "tonight": "23:00"}  # a window's end before the days were set
 WAKE_WAIT = 90  # seconds the page's "Turn the TV on" waits for the TV to say it's on
 POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event log (AUG-1523)
+# When holding power for 3 s leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode
+# off first). Since firmware 1722 (December 2026) the first way often fails for hours; the event log says which of
+# these works (AUG-1920).
+OFF_LOOK = 3  # seconds between asking whether the TV has gone off, ten times
+OFF_WAYS = (("held 3 s again, on a new connection", 3, False), ("held 5 s", 5, False),
+            ("Art Mode off first, then held 3 s", 3, True))
 MAC_LOOK = 3600  # seconds before the power look asks again for a MAC address the TV's answer lacked (AUG-1776)
 TV_INFO_FRESH = 300  # seconds an answer from the art channel is good for on the TV tab
 TV_INFO_WAIT = 60  # seconds the TV tab waits for the art channel
@@ -1718,14 +1724,39 @@ class Rotation:
         log.info("turned the TV off: %s", why)
         events.add("tv", "turned_off", "turned the TV off%s: %s" % ("" if anything else " from Art Mode", why),
                    why=why)
+        if await self._gone_off(host):
+            return True
+        for n, (how, seconds, art_off) in enumerate(OFF_WAYS, 2):
+            log.info("the TV is still on after holding power; try %d: %s", n, how)
+            try:
+                async with self.lock:
+                    self.turning_off_until = time.time() + 40
+                    with events.because(why):
+                        if art_off:
+                            async with self._tv() as tv:
+                                await tv.art_mode_off()
+                            await asyncio.sleep(OFF_LOOK)
+                        await self._tv().power_off(seconds)
+            except Exception as e:
+                log.info("try %d failed: %s: %s", n, type(e).__name__, e)
+                events.add("tv", "turn_off_try", "try %d (%s) failed: %s" % (n, how, type(e).__name__), why=why)
+                continue
+            if await self._gone_off(host):
+                events.add("tv", "turn_off_try", "the TV went off on try %d: %s" % (n, how), why=why)
+                return True
+            events.add("tv", "turn_off_try", "the TV is still on after try %d: %s" % (n, how), why=why)
+        log.info("the TV is still on after holding power")
+        events.add("tv", "turn_off_failed", "the TV is still on after holding power, tried %d ways; trying again in "
+                   "%d min" % (len(OFF_WAYS) + 1, RETRY_MINUTES), why=why)
+        self.off_retry_at = time.time() + RETRY_MINUTES * 60
+        return False
+
+    async def _gone_off(self, host):
+        """The TV no longer says it's on, within ten looks."""
         for _ in range(10):
-            await asyncio.sleep(3)
+            await asyncio.sleep(OFF_LOOK)
             if not await threads.run(tvmod.powered_on, host, 4):
                 return True
-        log.info("the TV is still on after holding power")
-        events.add("tv", "turn_off_failed", "the TV is still on after holding power; trying again in %d min" %
-                   RETRY_MINUTES, why=why)
-        self.off_retry_at = time.time() + RETRY_MINUTES * 60
         return False
 
     async def power_off(self):
