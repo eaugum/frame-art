@@ -1,5 +1,12 @@
 # Changes
 
+## 0.47.5
+
+- The morning picture and tonight's show wait while the TV is off, instead of trying it every 5 minutes; they go up
+  when it comes on, or when it wakes for a minute in standby.
+- Frame TV's screensaver doesn't ask for Art Mode while the schedule is turning the TV off, or once it's off.
+- After turning the TV off, the schedule doesn't hold power again before the power look has seen it go off.
+
 ## 0.47.4
 
 - From Art Mode, Frame Art leaves Art Mode before holding power, the one way that turns the TV off since firmware

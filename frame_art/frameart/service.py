@@ -83,6 +83,7 @@ POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event 
 # When the first try leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode off
 # first). Since firmware 1722 (December 2026) holding power in Art Mode fails, so the first try leaves Art Mode
 # before holding power, and the last way here is skipped then (AUG-1920).
+OFF_SETTLE = 90  # seconds after turning the TV off before the schedule turns it off again
 OFF_LOOK = 3  # seconds between asking whether the TV has gone off, ten times
 OFF_WAYS = (("held 3 s again, on a new connection", 3, False), ("held 5 s", 5, False),
             ("Art Mode off first, then held 3 s", 3, True))
@@ -414,6 +415,7 @@ class Rotation:
         self.seen = {"power": None, "art_mode": None}  # what the TV was last seen doing; None: not known
         self.art_while_off = None  # Art Mode as heard while the TV counts as off; used if it turns out to be on
         self.waiting = False  # the rotation waits for Art Mode (AUG-1526)
+        self.made_waiting = None  # the morning picture or tonight's show that waits for the TV, once in the log
         self.counts_from = 0  # the TV or Art Mode just came on: the interval counts from then, not from the change
         self.art_known = False  # Art Mode has been heard since the start: the first look isn't Art Mode coming on
         # The schedule
@@ -425,7 +427,7 @@ class Rotation:
         # Wake-on-LAN didn't wake it: off the network (switched off completely), until it's seen on again. A TV that
         # only doesn't answer is in standby, which is normal
         self.gone_at = None
-        self.off_retry_at = 0  # holding power didn't turn it off: not again before this
+        self.off_retry_at = 0  # holding power just turned it off, or didn't: not again before this
         self.turning_off_until = 0  # Art Mode going off now is ours: back_app isn't opened
         self.timer_at = 0  # when the TV's own Art Mode timer is looked at next
         self.tv_timer = None  # what it was last seen at ("off", "60" ...)
@@ -1161,9 +1163,11 @@ class Rotation:
             _write(self.before_path, f.read())
         self.state["before"] = {"key": last, "label": self.state.d.get("showing")}
 
-    async def art_mode(self):
-        """Art Mode on, with the picture it has."""
+    async def art_mode(self, unless=None):
+        """Art Mode on, with the picture it has. False, with nothing done, when unless() says no once it's our turn."""
         async with self.lock:
+            if unless and unless():
+                return False
             async with self._tv() as tv:
                 if not await tv.in_art_mode():
                     await tv.art_mode_on()
@@ -1179,12 +1183,17 @@ class Rotation:
 
     async def start_saver(self, minutes=None):
         """Frame TV's screensaver started: Art Mode on, and the answer, at once (Frame TV waits a minute); then
-        Stasera's pictures when that's on, until Art Mode goes off, a new one every `minutes` (else the interval)."""
+        Stasera's pictures when that's on, until Art Mode goes off, a new one every `minutes` (else the interval).
+        Not while the TV is being turned off or is off: Art Mode then would fight the power key."""
+        if self._going_off():
+            return self._saver_declined()
         self.saver, self.saver_minutes = True, minutes
         events.add("saver", "start", "the screensaver started%s" % (", a new picture every %d min" % minutes
                                                                       if minutes else ""))
         try:
-            await self.art_mode()
+            if not await self.art_mode(unless=self._going_off):
+                self.saver = False
+                return self._saver_declined()
         except Exception as e:
             self.saver = False  # Frame TV shows its own
             events.add("saver", "failed", "no Art Mode (%s: %s): Frame TV shows its own" % (type(e).__name__, e))
@@ -1192,6 +1201,14 @@ class Rotation:
         if self.wanted() == "saver":
             asyncio.create_task(self._saver_picture())
         return True
+
+    def _going_off(self):
+        return time.time() < self.turning_off_until or self.seen["power"] is False
+
+    def _saver_declined(self):
+        log.info("the screensaver: no Art Mode, the TV is going off")
+        events.add("saver", "skipped", "no Art Mode for the screensaver: the TV is going off")
+        return False
 
     async def _saver_picture(self):
         try:
@@ -1207,6 +1224,8 @@ class Rotation:
         if name == "art_mode" and self.seen["power"] is False:
             if self.art_while_off != on:
                 log.info("the TV says Art Mode is %s while it counts as off", "on" if on else "off")
+            if self.art_while_off is None:
+                self.wake.set()  # awake in standby for a minute: a morning picture or show that waits goes up now
             self.art_while_off = on
             return
         was = self.seen[name]
@@ -1734,6 +1753,7 @@ class Rotation:
         events.add("tv", "turned_off", "turned the TV off%s: %s" % (
             " from Art Mode, leaving Art Mode first" if in_art else "", why), why=why)
         if await self._gone_off(host):
+            self._went_off()
             return True
         for n, (how, seconds, art_off) in enumerate(OFF_WAYS, 2):
             if art_off and in_art:
@@ -1754,6 +1774,7 @@ class Rotation:
                 continue
             if await self._gone_off(host):
                 events.add("tv", "turn_off_try", "the TV went off on try %d: %s" % (n, how), why=why)
+                self._went_off()
                 return True
             events.add("tv", "turn_off_try", "the TV is still on after try %d: %s" % (n, how), why=why)
         log.info("the TV is still on after holding power")
@@ -1761,6 +1782,11 @@ class Rotation:
                    "%d min" % (len(OFF_WAYS) + (0 if in_art else 1), RETRY_MINUTES), why=why)
         self.off_retry_at = time.time() + RETRY_MINUTES * 60
         return False
+
+    def _went_off(self):
+        """Turned off: the power look needs two looks (up to 40 s) to see it, and meanwhile the schedule would hold
+        power again, on a TV going to standby."""
+        self.off_retry_at = time.time() + OFF_SETTLE
 
     async def _gone_off(self, host):
         """The TV no longer says it's on, within ten looks."""
@@ -2296,6 +2322,16 @@ class Rotation:
             elif want == "fixed" or (want in MADE and not self.due()) or (want in ("rotation", "saver") and wait > 0):
                 await self._nap(min(wait, 60) if wait > 0 else 60)  # the API moves the time; look each minute
                 continue
+            elif want in MADE and self.seen["power"] is False and self.art_while_off is None:
+                # The TV is off: not tried every RETRY_MINUTES while it sleeps; it goes up when the TV comes on, or
+                # while it's awake for a minute in standby (the art channel answers then)
+                if self.made_waiting != want:
+                    self.made_waiting = want
+                    log.info("%s waits for the TV", "the morning picture" if want == "morning" else "tonight's show")
+                    events.add(want, "waiting", "waiting for the TV: it goes up when the TV wakes",
+                               why="the TV is off")
+                await self._nap(60)  # woken when the TV comes on or the art channel answers
+                continue
             elif want in ("rotation", "saver") and self.away():
                 if not self.waiting:
                     self.waiting = True
@@ -2306,6 +2342,7 @@ class Rotation:
                 continue
             else:
                 why = self._reason(want)
+                self.made_waiting = None
                 if self.waiting and want in ("rotation", "saver"):
                     why = "Art Mode came on again"
                 self.waiting = False

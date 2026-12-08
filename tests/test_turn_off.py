@@ -1,5 +1,6 @@
 """AUG-1920: when holding power leaves the TV on, Frame Art tries the other ways in OFF_WAYS at once, and the event log
 says which one worked. From Art Mode the first try leaves Art Mode before holding power. Against the fake TV."""
+import time
 from unittest import mock
 
 from frameart import events, service
@@ -45,7 +46,7 @@ class TurnOff(Base):
         self.assertEqual(self.tv.power_keys(), 6)
         self.assertEqual(self.tries(), ["the TV is still on after try 2: held 3 s again, on a new connection",
                                         "the TV went off on try 3: held 5 s"])
-        self.assertEqual(rot.off_retry_at, 0)
+        self.assertGreater(rot.off_retry_at, time.time())  # not turned off again while the power look catches up
 
     async def test_from_art_mode_every_way_then_retry_later(self):
         rot = self.rotation()

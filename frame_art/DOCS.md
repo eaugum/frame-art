@@ -337,8 +337,9 @@ they wait on the TV and come later, with the time they happened.
 
 **When the picture changes:** if the TV is in Art Mode, the new picture is shown at once. Otherwise it's made ready for
 the next time Art Mode is turned on, and whatever is on the screen stays. If the TV doesn't answer (it's off, or busy
-with AirPlay), Frame Art tries again every 5 minutes with the same picture, without interrupting anything. The timer
-alone never turns on Art Mode.
+with AirPlay), Frame Art tries again every 5 minutes with the same picture, without interrupting anything. The morning
+picture and tonight's show don't try a TV that is off: they go up when it comes on, or when it wakes for a minute in
+standby. The timer alone never turns on Art Mode.
 
 ## The morning picture
 
