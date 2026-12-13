@@ -7,6 +7,7 @@
   and the schedule's settings are gone; see "Run it from Home Assistant" in the documentation before updating. The API
   has `/release`, `/tv/on?art_mode=1` and `/tv/off?from_art=1`; `/schedule` is gone and `/settings` refuses the
   schedule's keys.
+- A turn-off within 90 seconds of the last one is no longer refused when the TV was turned on in between.
 
 ## 0.47.5
 

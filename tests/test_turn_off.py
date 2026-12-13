@@ -2,6 +2,7 @@
 says which one worked. From Art Mode the first try leaves Art Mode before holding power. A second off command while
 one goes on, or just after it turned the TV off, doesn't hold power again. Against the fake TV."""
 import asyncio
+import math
 from unittest import mock
 
 from frameart import events, service
@@ -108,3 +109,42 @@ class TurnOff(Base):
             self.assertFalse(await rot.turn_off("a test", anything=True))
         self.assertGreater(self.tv.power_keys(), keys)  # asked again, it's tried again
         self.assertEqual(self.skipped(), [])
+
+    async def turned_off(self, rot):
+        with mock.patch.object(tvmod, "powered_on", self.on_until(1)):
+            self.assertTrue(await rot.off_from_art())
+        rot._seen("power", False)
+
+    async def test_off_again_once_the_tv_came_back_on(self):
+        """Turned on by hand within OFF_SETTLE: the next off isn't refused."""
+        rot = self.rotation()
+        await self.turned_off(rot)
+        rot._seen("power", True)
+        with mock.patch.object(tvmod, "powered_on", self.on_until(2)):
+            self.assertTrue(await rot.power_off())
+        self.assertEqual(self.tv.power_keys(), 4)
+        self.assertEqual(self.skipped(), [])
+
+    async def test_off_again_after_turn_on(self):
+        rot = self.rotation()
+        await self.turned_off(rot)
+        rot._wol = mock.AsyncMock(return_value=MAC)
+        with mock.patch.object(service, "TV_ON_WAIT", 0):
+            self.assertTrue(await rot.turn_on())
+        self.assertEqual(rot.off_until, 0)
+
+    async def test_off_again_after_wake_up(self):
+        rot = self.rotation()
+        await self.turned_off(rot)
+        rot._wol = mock.AsyncMock(return_value=MAC)
+        rot.cfg["back_app"] = ""
+        with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
+            self.assertTrue(await rot.wake_up())
+        self.assertEqual(rot.off_until, 0)
+
+    async def test_a_turn_off_that_goes_on_isnt_cleared_by_power_seen_on(self):
+        rot = self.rotation()
+        rot.off_until = math.inf
+        rot._seen("power", False)
+        rot._seen("power", True)
+        self.assertEqual(rot.off_until, math.inf)

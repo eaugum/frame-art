@@ -1123,6 +1123,7 @@ class Rotation:
             self.gone_at = None
         if name == "power" and on and was is False:
             self.on_since = time.time()
+            self._on_again()
         if on is False and was is not None:
             self._went_away("the TV went off" if name == "power" else "Art Mode went off")
             if name == "power":
@@ -1431,10 +1432,17 @@ class Rotation:
             return False
         log.info("turned the TV on with Wake-on-LAN (%s)", mac)
         events.add("tv", "turned_on", "the TV was off: turned it on with Wake-on-LAN")
+        self._on_again()
         await asyncio.sleep(TV_ON_WAIT)
         return True
 
     # MARK: - The TV off, its own timer, and on from the page
+
+    def _on_again(self):
+        """The TV came on again after an off: the next off holds power, also within OFF_SETTLE. Not while a turn-off
+        goes on."""
+        if self.off_until != math.inf:
+            self.off_until = 0
 
     async def turn_off(self, why, anything=False):
         """The TV off: from Art Mode only, unless anything. Another off command while one goes on, or just after it
@@ -1627,6 +1635,7 @@ class Rotation:
                     raise RuntimeError("The TV didn't come on: it's off the network (switched off completely). Turn "
                                        "it on with the remote")
                 await asyncio.sleep(2)
+        self._on_again()  # asked for on: the next off holds power
         self.retry_at = 0
         self.wake.set()  # the timer tries again now that it answers
         app = (self.cfg.get("back_app") or "").strip()
