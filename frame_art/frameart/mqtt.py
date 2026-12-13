@@ -33,16 +33,13 @@ ACTIVITIES = ["off", "app", "art", "morning", "tonight", "saver", "music", "unkn
 
 MODES = {"shuffle": "Shuffle", "fixed": "Fixed picture"}  # -> the select's options
 SWITCHES = {  # settings
-    "morning": "Morning picture",
-    "tonight": "Tonight's show",
     "paused": "Pause the rotation",
     "screensaver": "Screensaver",
     "screensaver_stasera": "Stasera in the screensaver",
     "music": "Follow the music",
-    "music_home_only": "Only when someone is home",  # Follow the music
     "tv_timer_off": "Keep the TV's timer and light sensor off",
-    "away_off": "Turn the TV off when nobody is home",
 }
+REMOVED = ("switch/away_off", "switch/morning", "switch/tonight", "switch/music_home_only")  # the schedule's (AUG-1953)
 # The TV's own Art Mode settings (AUG-1722), read from the TV and changed on it; unavailable while the TV is off
 TV_NUMBERS = {  # item -> (name, min, max, icon)
     "brightness": ("TV brightness in Art Mode", 0, 10, "mdi:brightness-6"),
@@ -72,6 +69,9 @@ BUTTONS = {  # id -> (name, icon)
     "morning_now": ("Morning picture now", "mdi:weather-sunset-up"),
     "tonight_now": ("Tonight's show now", "mdi:television-classic"),
     "artmode": ("Art Mode now", "mdi:image-frame"),
+    "rotation": ("Back to the rotation", "mdi:shuffle-variant"),
+    "on_art": ("TV on in Art Mode", "mdi:television"),
+    "off_from_art": ("TV off from Art Mode", "mdi:television-off"),
 }
 
 
@@ -207,7 +207,10 @@ class Device:
         return out.getvalue()
 
     async def publish_configs(self, client):
-        """Discovery."""
+        """Discovery; an empty retained payload makes Home Assistant drop an entity that's gone."""
+        for kind in REMOVED:
+            component, key = kind.split("/")
+            await client.publish("%s/%s/%s_%s/config" % (DISCOVERY, component, BASE, key), b"", retain=True)
         for topic, config in self.configs():
             await client.publish(topic, events._plain(json.dumps(config, ensure_ascii=False)), retain=True)
 
@@ -252,11 +255,17 @@ class Device:
             if name == "next/press":
                 self.run_task(self.rot.change(art_mode=True), "a new picture")
             elif name == "morning_now/press":
-                self.run_task(self.rot.change(art_mode=True, what="morning"), "Morgenbildet")
+                self.rot.hold("morning")  # the timer makes it and puts it up
             elif name == "tonight_now/press":
-                self.run_task(self.rot.change(art_mode=True, what="tonight"), "tonight's show")
+                self.rot.hold("tonight")
             elif name == "artmode/press":
                 self.run_task(self.rot.art_mode(), "Art Mode")
+            elif name == "rotation/press":
+                self.rot.release("asked to")
+            elif name == "on_art/press":
+                self.run_task(self.rot.on_art(), "the TV on in Art Mode")
+            elif name == "off_from_art/press":
+                self.run_task(self.rot.off_from_art(), "the TV off from Art Mode")
             elif name == "mode/set":
                 mode = {v: k for k, v in MODES.items()}.get(payload)
                 if mode == "fixed":
