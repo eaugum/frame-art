@@ -32,18 +32,16 @@ class Buttons(Base):
 
     async def test_on_art_from_off(self):
         self.on, self.tv.art_mode = False, "off"
-        launches = []
 
         async def turn_on():
             self.on = True
             return True
         self.rot.turn_on = turn_on
-        self.rot.launch = lambda *a, **k: launches.append(a)  # nothing may start an app
         before = time.time()
-        with self.power():
+        with self.power(), mock.patch.object(tvmod, "launch", return_value=True) as launch:  # no app may start
             self.assertTrue(await self.rot.on_art())
         self.assertEqual(self.tv.art_mode, "on")
-        self.assertEqual(launches, [])
+        launch.assert_not_called()
         self.assertGreaterEqual(self.rot.woke_at, before)  # run() puts a held picture up now
 
     async def test_on_art_leaves_an_app_alone(self):
@@ -134,3 +132,24 @@ class PowerLook(Base):
                     break
                 await asyncio.sleep(0.05)
         self.assertEqual(self.tv.motion_timer, "off")  # the next look after the lock is free
+
+
+class NoAnswer(Buttons):
+    """The TV is on, but the art channel doesn't say whether it's in Art Mode."""
+
+    def silent(self):
+        return mock.patch.object(tvmod.TV, "in_art_mode", side_effect=OSError("no answer"))
+
+    async def test_on_art_without_an_answer(self):
+        self.rot.art_mode = mock.AsyncMock()
+        with self.power(), self.silent():
+            self.assertFalse(await self.rot.on_art())
+        self.rot.art_mode.assert_not_called()
+        self.assertEqual(self.rot.woke_at, 0)
+        self.assertIn("on_art_skipped", self.kinds())
+
+    async def test_off_from_art_without_an_answer(self):
+        with self.power(), self.silent():
+            self.assertFalse(await self.rot.off_from_art())
+        self.assertEqual(self.tv.power_keys(), 0)
+        self.assertIn("off_skipped", self.kinds())

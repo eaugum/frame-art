@@ -1514,8 +1514,13 @@ class Rotation:
         that's on already is left alone, in an app too. True when the TV is on in the end."""
         host = self.cfg["tv_host"]
         if await threads.run(tvmod.powered_on, host, 4):
-            async with self._tv() as tv:  # asked of the TV: seen may be old
-                in_art = await tv.in_art_mode()
+            try:
+                async with self._tv() as tv:  # asked of the TV: seen may be old
+                    in_art = await tv.in_art_mode()
+            except Exception as e:
+                events.add("tv", "on_art_skipped", "the TV is on, but didn't say whether it's in Art Mode (%s): left "
+                           "as it is" % type(e).__name__)
+                return False
             events.add("tv", "on_art_skipped", "the TV is on already: %s" % (
                 "in Art Mode" if in_art else "in an app, left as it is"))
             return True
@@ -1541,8 +1546,12 @@ class Rotation:
         """Home Assistant's "off, from Art Mode": only when the TV is in Art Mode now; in an app it's left on."""
         if not await threads.run(tvmod.powered_on, self.cfg["tv_host"], 4):
             return True
-        async with self._tv() as tv:
-            in_art = await tv.in_art_mode()
+        try:
+            async with self._tv() as tv:
+                in_art = await tv.in_art_mode()
+        except Exception as e:
+            events.add("tv", "off_skipped", "the TV didn't say whether it's in Art Mode (%s): left on" % type(e).__name__)
+            return False
         if not in_art:
             self._seen("art_mode", False)
             events.add("tv", "off_skipped", "not in Art Mode: left on")
