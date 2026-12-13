@@ -1432,7 +1432,7 @@ class Rotation:
     # MARK: - The TV off, its own timer, and on from the page
 
     async def turn_off(self, why, anything=False):
-        """The TV off: from Art Mode only, unless anything (nobody's home)."""
+        """The TV off: from Art Mode only, unless anything."""
         host = self.cfg["tv_host"]
         async with self.lock:
             if anything:

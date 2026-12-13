@@ -450,7 +450,7 @@ class StrayCancel(Temp, unittest.IsolatedAsyncioTestCase):
     async def test_the_rotation_goes_on_after_a_stray_cancel(self):
         """AUG-1775's verifier (N2): samsungtvws' cancelled future raises CancelledError in a change; the rotation
         tries again later, and stops only when it's cancelled itself."""
-        rot = self.rotation(morning=False, tonight=False)
+        rot = self.rotation()
         calls, second = [], asyncio.Event()
 
         async def change(**kw):

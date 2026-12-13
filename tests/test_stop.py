@@ -98,7 +98,7 @@ with open(os.path.join(data, "token.txt"), "w") as f:
     f.write(fake_tv.TOKEN)
 art = tvmod._art
 tvmod._art = lambda **kw: art(**dict(kw, key_press_delay=0))
-rot = Rotation(fakes.options(fakes.pictures(os.path.join(data, "pictures")), morning=False, tonight=False), data)
+rot = Rotation(fakes.options(fakes.pictures(os.path.join(data, "pictures"))), data)
 
 
 async def idle(*a):
@@ -262,7 +262,7 @@ class Lookup(Temp, unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.5)
             return await dated(tv, date)
         self.tv.fail = {"upload_answer"}
-        rot = self.rotation(morning=False, tonight=False)
+        rot = self.rotation()
         with mock.patch.object(tvmod.TV, "upload", upload), mock.patch.object(tvmod.TV, "dated", slow_dated):
             change = asyncio.create_task(rot.change(art_mode=True))
             await asyncio.wait_for(looking.wait(), 10)
@@ -398,7 +398,7 @@ from frameart.service import Rotation
 
 data, n = %(data)r, %(n)d
 events.setup(data)
-rot = Rotation(fakes.options(fakes.pictures(os.path.join(data, "pictures")), morning=False, tonight=False), data)
+rot = Rotation(fakes.options(fakes.pictures(os.path.join(data, "pictures"))), data)
 stasera.POLL_SECONDS = 0
 
 

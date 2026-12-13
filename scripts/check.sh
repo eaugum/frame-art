@@ -48,8 +48,8 @@ env=()
 echo "+ tests/pack.sh ${yaml[*]:-} > source.tar"
 tests/pack.sh ${yaml[@]+"${yaml[@]}"} > "$work/source.tar" || fail "couldn't pack the source (tests/pack.sh)"
 tests='tar -xf - --no-same-owner && python --version && echo "local time $(date +%H:%M) (TZ=$TZ)" && python -m unittest discover -s tests -v'
-# Two passes at once, with the add-on's zone (TZ) set so the local time is 08:xx (inside the morning window) and
-# 13:xx (outside every window): a test that depends on the time of day fails in one of them, whenever it is run.
+# Two passes at once, with the add-on's zone (TZ) set so the local time is 08:xx and 13:xx: a test that depends on the time of day fails in one of
+# them, whenever it is run.
 # Etc/GMT-N is UTC+N; the zone is a whole number of hours from UTC, so the minutes are the real ones.
 zone_at() { local h=$(( (10#$1 - 10#$(date -u +%H) + 24) % 24 )); [ "$h" -gt 14 ] && h=$(( h - 24 ))
   if [ "$h" -eq 0 ]; then echo Etc/UTC; elif [ "$h" -gt 0 ]; then echo "Etc/GMT-$h"; else echo "Etc/GMT+$(( -h ))"; fi; }

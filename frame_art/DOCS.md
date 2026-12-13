@@ -35,15 +35,13 @@ Frame Art starts with only `tv_host`. The rest is optional, and each piece adds 
 | Nord Pool or Tibber | `price_entity` | The electricity price on the morning picture |
 | [Wake on LAN](https://www.home-assistant.io/integrations/wake_on_lan/) | `wake_on_lan.send_magic_packet` | Turning the TV on. The add-on can't reach the home network's broadcast itself, so Home Assistant sends the packet, to the MAC address the TV gives on port 8001. Add the integration (`wake_on_lan:` in `configuration.yaml`, or Settings → Devices & services) |
 | Spotify or SpotifyPlus | A `media_player.spotify*` | [Follow the music](#follow-the-music) |
-| Person, Device tracker or a Zone | `sleep_entity` | Everyone's asleep: a `binary_sensor`, `input_boolean`, `switch` or `group` that is `on` then. It's the night then: the TV goes off from Art Mode, and comes on with the morning picture when it's off. Empty: the night is between tonight's window and the morning window |
-| `home_entity` | "Only when someone is home" |
 
 **What the add-on asks Home Assistant for** (in `config.yaml`, nothing to set up):
 
 | Access | Why |
 |---|---|
 | `services: mqtt:want` | The broker's address and login, when Mosquitto is there |
-| `homeassistant_api` | The weather, calendars, price, Spotify player, who's home, the language, and turning the TV on |
+| `homeassistant_api` | The weather, calendars, price, Spotify player, the language, and turning the TV on |
 | `hassio_api` | Writing the key it makes into its own options (`api_key`) |
 | `ingress` | The page in the sidebar |
 | `map: media` | Reading your own pictures in `/media`, read-only |
@@ -57,7 +55,7 @@ Frame Art starts with only `tv_host`. The rest is optional, and each piece adds 
 ## Options
 
 What's set up once is in the add-on's options. What you change from day to day (which sources are ticked, the
-interval, the times and the switches) is on the add-on's page and is saved in `/data/settings.json`.
+interval and the switches) is on the add-on's page and is saved in `/data/settings.json`.
 
 | Option | What |
 |---|---|
@@ -65,7 +63,6 @@ interval, the times and the switches) is on the add-on's page and is saved in `/
 | `language` | The language of the morning picture and the posters: `auto` (default), `en` or `nb`. See [Language](#language) |
 | `api_key` | The key for the API and Frame TV's `art_key`. Left empty, the add-on makes a new one at its start and writes it in, so emptying it replaces the key (then give Frame TV the new one). If the add-on can't write its options, it keeps the key it made until it can; type a new one to replace it then |
 | `weather_entity` | The weather for the morning picture, e.g. `weather.forecast_home` (Met.no). Empty gives no weather |
-| `home_entity` | Who's home, for "Only when someone is home": `zone.home` (default; someone in it), or a `person`, `device_tracker`, `group`, `binary_sensor` or `input_boolean` that is `home` or `on`. Empty: always home |
 | `calendars` | `calendar.*` entities whose events today are shown on the morning picture |
 | `price_entity` | A Nord Pool or Tibber price sensor for the morning picture |
 | `stasera_url` | [Stasera](https://www.stasera.app), for tonight's show, the screensaver posters and the film sources. Optional |
@@ -242,25 +239,24 @@ Three things are up to you:
 
 In Art Mode the remote's keys open the TV's own menu along the bottom, and the TV says nothing about them. Choosing a
 picture there with OK is the one thing Frame Art hears, so it means **New picture**: press right, then OK, and a new
-picture from the rotation comes, whichever one you were on. Like "New picture" on the page, it ends a fixed picture.
+picture from the rotation comes, whichever one you were on. Like "New picture" on the page, it ends a hold.
 
 ## The add-on's page
 
 Open **Frame Art** in the sidebar. A line under the title says what's in charge now. From the page you can:
 
-- show a new picture, the morning picture or tonight's show at once,
+- show a new picture, the morning picture or tonight's show at once (the last two are held until "Back to the rotation"),
 - turn Follow the music on or off with its button by the others (it's lit when it's on),
 - turn the TV on: "Turn the TV on" is there while the TV is off It turns the TV on with Wake-on-LAN
   and opens `back_app` (Frame TV: `FrameTVapp.FrameTV`); without `back_app`, the TV stays where it comes up,
 - tick sources and categories,
 - **choose a picture**: "Choose picture" in an opened category shows what's been shown lately and 24 at random. The picture
-  you press is shown at once and stays until the next morning picture. "New picture" or "Resume the rotation now" ends it
-  sooner. The × in a picture's corner leaves it out for good, after a question,
+  you press is shown at once and stays until "Back to the rotation" or another picture is asked for. The × in a picture's corner leaves it out for good, after a question,
 - leave out the picture on the wall for good: "Don't show again" in the picture's corner, then yes to the question
   (a backdrop with a logo after all, or a picture you don't like). Another one comes at once.
 
-The **Settings** tab sets how often the picture changes, how many of Frame Art's pictures stay on the TV, the times for
-the morning picture and tonight's show and what the morning picture shows, and the screensaver, and links the add-on
+The **Settings** tab sets how often the picture changes, how many of Frame Art's pictures stay on the TV, what the
+morning picture shows and the screensaver, and links the add-on
 to Stasera. Two more are for the rotation:
 
 - **Don't repeat a picture for** (0 days by default): a picture shown within that many days isn't drawn again while its
@@ -279,9 +275,8 @@ last, and when.
 - **Art Mode**: the TV's own brightness, colour temperature and motion sensitivity, Sleep After and the light sensor,
   within what the TV says they can be. A change goes to the TV at once and is shown as the TV has it after; it can only
   be made while the TV is on. Then My Photos (how many pictures, and how many are Frame Art's), Samsung's own
-  slideshow, and Frame Art's two settings for the TV: "Turn off the TV's own Art Mode timer and light sensor" (Sleep
-  After and the light sensor are locked while it's on, since Frame Art turns them off again) and "Turn the TV off when
-  nobody is home".
+  slideshow, and Frame Art's setting for the TV: "Turn off the TV's own Art Mode timer and light sensor" (Sleep
+  After and the light sensor are locked while it's on, since Frame Art turns them off again).
 
 The rest are closed until you open them (the page remembers which), with the gist on the line:
 
@@ -330,10 +325,9 @@ they wait on the TV and come later, with the time they happened.
 **What wins**, top first. When the top one is done, the next takes over.
 
 1. Follow the music, when it's on and music is playing
-2. What you choose yourself: a fixed picture, or "New picture"
-3. The morning picture and tonight's show. A fixed picture is ended by the morning picture, not by tonight's show
-4. The screensaver
-5. The usual rotation
+2. A held picture: the morning picture, tonight's show or a fixed one. It stands until "Back to the rotation" or another picture is asked for
+3. The screensaver
+4. The usual rotation
 
 **When the picture changes:** if the TV is in Art Mode, the new picture is shown at once. Otherwise it's made ready for
 the next time Art Mode is turned on, and whatever is on the screen stays. If the TV doesn't answer (it's off, or busy
@@ -343,8 +337,8 @@ standby. The timer alone never turns on Art Mode.
 
 ## The morning picture
 
-In its window (07:00–10:00 every day by default; see [The schedule](#the-schedule)) Frame Art makes a picture of the day, in calm type on a surface coloured by the
-weather:
+When Home Assistant presses **Morning picture now** (see [Run it from Home Assistant](#run-it-from-home-assistant)),
+Frame Art makes a picture of the day, in calm type on a surface coloured by the weather, and holds it:
 
 - the weekday and the date, the week number and, in Norwegian, the name day,
 - the day's highest and lowest temperature, the weather in words ("Rain from 15:00"), sunrise and sunset, and the
@@ -361,52 +355,95 @@ The price works with a Nord Pool sensor (`raw_today` or `today`) or Tibber's pri
 (`sensor.<home>_electricity_price`), whose prices come from `tibber.get_prices`. Without a weather entity, or if it
 doesn't answer, the picture comes without weather.
 
-If the TV isn't on in Art Mode during the window, the picture is made ready for the next time Art Mode comes on, and
-whatever is on the screen stays. After the window it's skipped that day.
-
-A morning picture you ask for yourself before its window ("Morning picture now") doesn't count as the day's: the
-morning picture still comes in its window.
+If the TV isn't in Art Mode, the picture is made and put up when Art Mode comes on, and whatever is on the screen
+stays until then. The button never turns the TV on. The picture stands until **Back to the rotation**; a morning
+picture released before it was seen is never shown later.
 
 ## Tonight's show (Stasera)
 
-With [Stasera](https://www.stasera.app) linked, Frame Art makes a poster in its window (18:00–23:00 by default) of the
-first show in Stasera's "Tonight": the backdrop, the logo or the title, and the season and episode. If there's nothing
-tonight, there's no poster.
+With [Stasera](https://www.stasera.app) linked, **Tonight's show now** makes a poster of the first show in Stasera's
+"Tonight": the backdrop, the logo or the title, and the season and episode, and holds it like the morning picture. If
+there's nothing tonight, nothing happens, the rotation goes on and the event log says so.
 
-Tonight's show has its own week and its own "Turn the TV on", like the morning picture's.
+## Run it from Home Assistant
 
-## The schedule
+Frame Art has no clock and doesn't know who is home or asleep. It never turns the TV on or off by itself: Home Assistant
+decides, with automations (or a `schedule` helper) that press these entities. Frame Art keeps the pictures and the hard
+parts of talking to the TV.
 
-Each of the two pictures has a week on the add-on's page: for every day, on or off, and the window from and until.
-Within its window the picture stands on the wall; the rotation goes on after it. Around them, Art Mode is on while
-someone is home, except at night:
+| Entity | What it does |
+|---|---|
+| `button.frame_art_morning_now` | Holds the morning picture. TV in Art Mode: made (fresh weather, calendar, price) and shown at once. TV off: made and put up when the TV comes on; it never turns the TV on. TV in an app: shown when Art Mode comes on |
+| `button.frame_art_tonight_now` | The same for tonight's show. Nothing in Stasera tonight: nothing happens, and the event log says so |
+| `button.frame_art_rotation` | **Back to the rotation**: ends any hold. The rotation changes the picture at once, also when the held picture was never seen |
+| `button.frame_art_on_art` | **TV on in Art Mode**: TV off: Wake-on-LAN, then Art Mode with what it has (a held picture if there is one), and `back_app` isn't opened. TV in Art Mode: nothing. TV in an app: nothing (it never switches to Art Mode while something plays), and the event log says so |
+| `button.frame_art_off_from_art` | **TV off from Art Mode**: turns the TV off only if it's in Art Mode, asked of the TV at that moment; otherwise nothing, and the event log says why. For bedtime: it never interrupts a film |
+| `switch.frame_art_tv_power` | On: Wake-on-LAN and `back_app`. Off: off whatever it shows. This is the one to give HomeKit |
+| `button.frame_art_next`, `_artmode`, `select.frame_art_mode`, the sensors | As described [below](#in-home-assistant-mqtt) |
 
-- **The night** is from when tonight's window ends until the morning window starts, by the week's times (also on a day
-  a picture is off). With `sleep_entity` in the configuration (an entity that's `on` while everyone's asleep), the
-  night is while it's on instead, and tonight's show stands until then.
-- **When the night starts,** the TV goes off if it's in Art Mode. If something plays, it's left alone, and the TV goes
-  off when it comes back to Art Mode.
-- **When the night is over,** the TV comes on with the morning picture if someone is home ("Turn the TV on" under the
-  morning picture). Turn the TV on yourself less than two hours before the morning window, or wake
-  up then (`sleep_entity`), and the night is over: the morning picture comes at once and stands until its window ends.
-- **When a window starts,** the TV comes on if someone is home, also if you turned it off earlier that day ("Turn the
-  TV on", per picture). If it's on already, whatever it shows stays.
-- **When someone comes home** (`home_entity`), the TV comes on, also at night.
-- **Art Mode timer at night** (30 min by default; 0: never): Art Mode turned on at night, by hand or because someone
-  came home, goes off after that long.
-- **Turn the TV off when nobody is home** (on by default): the TV goes off as soon as `home_entity` says nobody is
-  home, also while something plays. It's on the **TV** tab.
-- **Turn off the TV's own Art Mode timer and light sensor** (on by default): the TV's "Sleep After" would otherwise put
-  it in standby after an hour, and its light sensor within a minute in a dark room (a winter morning at 06:00),
-  whatever the schedule says. It's on the **TV** tab, with the TV's own Art Mode settings.
+A hold is the morning picture, tonight's show or a fixed picture (chosen on the page, by `POST /show` or by "Fixed picture"
+in the mode select). While a picture is held, the rotation doesn't change it. Follow the music still goes in front, and
+the held picture comes back after it. A hold ends when you press **Back to the rotation** or ask for another picture
+(New picture, a new morning picture or tonight's show, a picture on the page, or OK in the TV's Art Mode menu). Nothing
+else ends it: there's no time limit, and it survives a restart.
 
-Turned off by hand, the TV stays off until someone comes home, the next window starts or the night is over. If it
-doesn't come on (off the network), it's tried three times, five minutes apart. Frame Art turns the TV off by holding
-power for three seconds, as Home Assistant does for The Frame.
+Three examples, with your own entity names in place of these:
 
-When the TV goes off or out of Art Mode within 10 minutes of the morning picture or tonight's show, or the picture
-came while the TV wasn't in Art Mode, it stays: the rotation counts from when Art Mode is on again, not from when the
-picture was put up.
+```yaml
+# The morning picture for as long as the schedule is on, then back to the rotation
+- alias: Frame Art - Morning picture
+  triggers:
+    - trigger: state
+      entity_id: schedule.morning
+      to: "on"
+  actions:
+    - action: button.press
+      target:
+        entity_id: button.frame_art_morning_now
+- alias: Frame Art - Morning picture over
+  triggers:
+    - trigger: state
+      entity_id: schedule.morning
+      to: "off"
+  actions:
+    - action: button.press
+      target:
+        entity_id: button.frame_art_rotation
+
+# The TV off when the last one leaves
+- alias: Frame Art - TV off when we leave
+  triggers:
+    - trigger: state
+      entity_id: zone.home
+      to: "0"
+  actions:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.frame_art_tv_power
+
+# Going to bed: off from Art Mode only, so a film that plays isn't interrupted
+- alias: Frame Art - Bedtime
+  triggers:
+    - trigger: state
+      entity_id: input_boolean.bedtime
+      to: "on"
+  actions:
+    - action: button.press
+      target:
+        entity_id: button.frame_art_off_from_art
+```
+
+Likewise `button.frame_art_on_art` when someone gets up or comes home, if the TV should come on in Art Mode.
+
+**Turn off the TV's own Art Mode timer and light sensor** (on by default, on the **TV** tab): the TV's "Sleep After"
+would otherwise put it in standby after an hour, and its light sensor within a minute in a dark room, whatever your
+automations say.
+
+If the TV doesn't come on (off the network), Frame Art says so in the event log. It turns the TV off by holding power
+for three seconds, as Home Assistant does for The Frame.
+
+When the TV goes off or out of Art Mode within 10 minutes of a picture, or the picture came while the TV wasn't in Art
+Mode, it stays: the rotation counts from when Art Mode is on again, not from when the picture was put up.
 
 To link: press "Link" on the add-on's page, and approve the code in Stasera. "Unlink" forgets it.
 
@@ -426,9 +463,7 @@ Home Assistant's own picture of the player (`/api/media_player_proxy/…`); a pl
 picture, and the log says so once.
 
 It goes in front of everything else, but doesn't turn on Art Mode by itself. Three minutes after the music stops, the
-picture from before comes back. "Only when someone is home" follows the music only when `home_entity` (`zone.home` by default) says someone is home;
-the same switch is for turning the TV on before the morning picture and tonight's show.
-
+picture from before comes back. 
 ## In Home Assistant (MQTT)
 
 With the Mosquitto broker add-on and the MQTT integration, Frame Art shows up as the device **Frame Art**, with nothing
@@ -436,16 +471,15 @@ to set up. Without Mosquitto it runs as before.
 
 | Entity | What |
 |---|---|
-| `button.frame_art_next`, `_morning_now`, `_tonight_now`, `_artmode` | Next picture, the morning picture now, tonight's show now, Art Mode on |
-| `select.frame_art_mode` | Shuffle, or Fixed picture (what's showing stays until the next morning picture) |
+| `button.frame_art_next`, `_morning_now`, `_tonight_now`, `_artmode` | Next picture, the morning picture now, tonight's show now (the last two are held), Art Mode on |
+| `button.frame_art_rotation`, `_on_art`, `_off_from_art` | Back to the rotation, TV on in Art Mode, TV off from Art Mode: see [Run it from Home Assistant](#run-it-from-home-assistant) |
+| `select.frame_art_mode` | Shuffle, or Fixed picture (what's showing stays until "Back to the rotation" or another picture) |
 | `select.frame_art_category` | The categories; choosing one ticks only its sources |
 | `number.frame_art_interval` | Minutes between the changes |
-| `switch.frame_art_morning`, `_tonight` | The morning picture and tonight's show |
 | `switch.frame_art_paused` | Pause the rotation |
 | `switch.frame_art_screensaver`, `_screensaver_stasera`, `_music` | The screensaver and Follow the music |
-| `switch.frame_art_music_home_only` | Only when someone is home: Follow the music (the schedule only turns the TV on when someone is home anyway) |
 | `sensor.frame_art_showing` | The picture's title, with the source, the category, when it changed and the next change as attributes |
-| `sensor.frame_art_wanted` | What's in charge: `music`, `rotation`, `fixed`, `morning`, `tonight` or `saver` |
+| `sensor.frame_art_wanted` | What's in charge: `music`, `morning`, `tonight`, `fixed`, `saver` or `rotation` |
 | `image.frame_art_picture` | The picture on the wall, 1280 pixels wide |
 | `binary_sensor.frame_art_tv_on`, `_art_mode` | Whether the TV is on, and in Art Mode, as the add-on sees it (asked every 20 seconds) |
 | `sensor.frame_art_activity` | What the TV does: `off`, `app` (Frame TV or another app), `art`, `morning`, `tonight`, `saver`, `music` or `unknown` |
@@ -453,8 +487,7 @@ to set up. Without Mosquitto it runs as before.
 | `number.frame_art_tv_brightness`, `_tv_color_temperature`, `_tv_motion_sensitivity` | The TV's own Art Mode brightness (0–10), colour temperature (−5 to 5) and motion sensitivity (1–3) |
 | `select.frame_art_tv_motion_timer` | The TV's Sleep After: Off, 5, 15, 30, 60, 120 or 240 min |
 | `switch.frame_art_tv_light_sensor` | The TV's light sensor in Art Mode |
-| `switch.frame_art_tv_timer_off` | Keep the TV's Sleep After and light sensor off, so the schedule decides |
-| `switch.frame_art_away_off` | Turn the TV off when nobody is home |
+| `switch.frame_art_tv_timer_off` | Keep the TV's Sleep After and light sensor off, so it doesn't change Art Mode by itself |
 | `sensor.frame_art_tv_off_reason` | Why the TV last went off, as it says itself: `POWER_KEY` (the power button), `ART_APP_TO_SUSPEND` (Art Mode's own timer or light sensor) or another of Samsung's. Needs Frame TV's service |
 
 The TV's settings are unavailable while the TV is off, and are read again each time it goes to Art Mode (so a change
@@ -544,16 +577,17 @@ still work when the key is in the `Authorization` header.
 | `GET /tv` | Whether the TV is off (`{"off": true}`), asked of the TV; `null` while Home Assistant doesn't answer |
 | `GET /tv/info` | What the TV tab shows, as last read; `?fresh=1` asks the TV first (Art Mode at most every 5 minutes) |
 | `POST /tv/settings` | The TV's Art Mode settings, e.g. `{"brightness": 6}` (`brightness`, `color_temperature`, `motion_sensitivity`, `motion_timer`, `brightness_sensor_setting`); answers as `GET /tv/info` |
-| `POST /tv/on` | The TV on with Wake-on-LAN through Home Assistant, then `back_app` opened. Doesn't wait for the TV's turn, so it answers while the add-on waits for a sleeping TV |
-| `POST /tv/off` | Turns the TV off by holding power, whatever it shows; nothing when it's off already |
+| `POST /tv/on` | The TV on with Wake-on-LAN through Home Assistant, then `back_app` opened; `?art_mode=1` turns on Art Mode instead and opens no app (nothing when the TV is on in an app). Doesn't wait for the TV's turn, so it answers while the add-on waits for a sleeping TV |
+| `POST /tv/off` | Turns the TV off by holding power, whatever it shows; nothing when it's off already. `?from_art=1`: only when the TV is in Art Mode |
+| `POST /release` | Back to the rotation: ends a held picture, and the rotation changes the picture at once |
 | `POST /tv/accept?id=…` | "This is my TV": the device that answers at `tv_host` now is the TV Frame Art sends its token to (`known_tv` in `/status`), if its id is still `id` (`other_tv.id` in `/status`, the device that answered); 409 when another answers by then |
-| `POST /next` | A new picture now. `?art_mode=1` turns on Art Mode too, `?what=morning` or `?what=tonight` shows that picture, and `?wake=1` turns the TV on first when it's off. Ends a fixed picture |
+| `POST /next` | A new picture now. `?art_mode=1` turns on Art Mode too, `?what=morning` or `?what=tonight` shows and holds that picture, and `?wake=1` turns the TV on first when it's off. Ends a hold |
 | `POST /artmode` | Art Mode on, with the picture it has |
 | `POST /never` | The picture on the wall is never shown again, and another comes; only for a picture from a source (`showing_key` in `/status`). `?picture=…` is a key from `/category` instead, and the wall only changes if that picture is on it |
 | `GET /category?name=Japan` | Recently shown and 24 at random from the category's ticked sources |
 | `GET /thumb?picture=…` | A small copy of a picture from `/category` |
-| `POST /show?picture=…` | That picture now, in Art Mode, fixed until the next morning picture |
-| `POST /settings` | Changes the settings, with JSON: `sources_off`, `mode`, `interval_minutes`, `keep`, `morning`, `morning_days`, `morning_tv_on`, `tonight`, `tonight_days`, `tonight_tv_on`, `night_timer_minutes`, `away_off`, `tv_timer_off`, `screensaver`, `screensaver_stasera`, `music`, `music_home_only`, `repeat_days` (0–365), `paused`, `morning_weather`, `morning_calendar`, `morning_price`, `morning_names`, `morning_stasera`. A week is seven `{"on", "from", "until"}`, Monday first; `morning_time` and `tonight_time` from before move every day's start |
+| `POST /show?picture=…` | That picture now, in Art Mode, held until "Back to the rotation" or another picture |
+| `POST /settings` | Changes the settings, with JSON: `sources_off`, `mode`, `interval_minutes`, `keep`, `tv_timer_off`, `screensaver`, `screensaver_stasera`, `music`, `repeat_days` (0–365), `paused`, `morning_weather`, `morning_calendar`, `morning_price`, `morning_names`, `morning_stasera`. Keys from earlier versions (the schedule's) are ignored |
 | `POST /saver` | The screensaver: Art Mode on (see above). `?minutes=5` changes the picture that often meanwhile |
 | `POST /stasera/link`, `/stasera/unlink` | Links to Stasera (the code is in `/status` under `pairing`) and unlinks |
 | `POST /event` | For Frame TV's events: `{"events": [{"at": <ms>, "kind": "hidden", "detail": "…"}]}`, up to 100 at a time |
@@ -578,7 +612,7 @@ add-on's page shows the day's events. Every change of picture is in the log.
 - **`another device answers at …`:** the device at `tv_host` isn't the TV Frame Art knows, so it gets nothing. Check
   that the TV still has its fixed address. If you have reset or replaced the TV, press "This is my TV" on the page.
 - **The picture doesn't change:** the rotation waits while the TV is off or out of Art Mode. The add-on's page says so,
-  and the Debug tab says when it started waiting, and why. A fixed picture also stays until the next morning picture.
+  and the Debug tab says when it started waiting, and why. A held picture (the morning picture, tonight's show or a fixed one) stays until "Back to the rotation".
 - **The picture changes by itself as well:** the log says `the TV's own slideshow is on`. Turn it off in Art Mode on the
   TV.
 - **A source has 0 pictures:** the name or the query is probably wrong; the log says which.
@@ -588,7 +622,7 @@ add-on's page shows the day's events. Every change of picture is in the log.
 - **No calendar or electricity price on the morning picture:** check `calendars` and `price_entity`. They only show when
   there's something today.
 - **The TV doesn't turn on:** check that the Wake on LAN integration is added (the log says `couldn't send
-  Wake-on-LAN`), and whether "Only when someone is home" stopped it (the log says `nobody home`). The MAC address is
+  Wake-on-LAN`). The MAC address is
   read from the TV the first time it answers. A TV that has switched off completely, not just to standby, is off the
   network and can't be woken.
 - **No device in Home Assistant:** the log says `no broker`. Install Mosquitto, add the MQTT integration, and restart

@@ -13,7 +13,7 @@ from test_tv_identity import MAC, Base
 
 class MadeWaitsForTheTV(Temp, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.rot = self.rotation(morning=False, tonight=False)
+        self.rot = self.rotation()
         self.rot.hold("tonight")
         self.calls, self.called = [], asyncio.Event()
 

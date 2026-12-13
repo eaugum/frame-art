@@ -1,7 +1,7 @@
 # Home Assistant add-on, installed from https://github.com/eaugum/frame-art (see DOCS.md).
 # Bump version for every change, with a line in CHANGELOG.md; HA offers the update.
 name: Frame Art
-version: "0.47.5"
+version: "0.48.0"
 slug: frame_art
 description: A living gallery in The Frame's Art Mode, from museums, NASA and your own photos, with a morning picture and Follow the music
 url: https://github.com/eaugum/frame-art
@@ -24,7 +24,7 @@ map:
   - type: media
     read_only: true
 # What's set up once: the TV, the key, Home Assistant's entities and the sources. What changes from day to
-# day (the sources that are ticked, the interval, the times, the switches) is on the add-on's page.
+# day (the sources that are ticked, the interval, the switches) is on the add-on's page.
 options:
   tv_host: ""
   # The language of the morning picture and the posters: auto follows Home Assistant's system language (English

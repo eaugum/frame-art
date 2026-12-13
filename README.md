@@ -14,8 +14,9 @@ themselves through the day. No Art Store subscription, no phone app, no uploadin
 - **Made for the screen.** Only pictures close to 16:9 are used, cropped to fill the frame, and those from the
   collections are at least Full HD. Nothing ends up letterboxed or blurry.
 - **Your own pictures.** Put photos in a folder in Home Assistant's media, and they join the rotation.
-- **A morning picture.** At a time you choose, the wall shows the date, the day's weather, sunrise and sunset, today's
-  calendar events and the electricity price hour by hour (Nord Pool or Tibber). It can turn the TV on first.
+- **A morning picture.** The wall shows the date, the day's weather, sunrise and sunset, today's calendar events and
+  the electricity price hour by hour (Nord Pool or Tibber). Home Assistant decides when, and when the TV is on or off;
+  see "Run it from Home Assistant" in the documentation.
 - **Follow the music.** When Spotify plays, the album cover fills the wall in the cover's colours, with the song and
   the artist. When the music stops, the art comes back.
 - **A real Home Assistant device.** Buttons, switches, the mode, the category, the interval and the picture on the wall
