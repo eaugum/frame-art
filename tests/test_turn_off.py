@@ -1,6 +1,7 @@
 """AUG-1920: when holding power leaves the TV on, Frame Art tries the other ways in OFF_WAYS at once, and the event log
-says which one worked. From Art Mode the first try leaves Art Mode before holding power. Against the fake TV."""
-import time
+says which one worked. From Art Mode the first try leaves Art Mode before holding power. A second off command while
+one goes on, or just after it turned the TV off, doesn't hold power again. Against the fake TV."""
+import asyncio
 from unittest import mock
 
 from frameart import events, service
@@ -46,9 +47,8 @@ class TurnOff(Base):
         self.assertEqual(self.tv.power_keys(), 6)
         self.assertEqual(self.tries(), ["the TV is still on after try 2: held 3 s again, on a new connection",
                                         "the TV went off on try 3: held 5 s"])
-        self.assertGreater(rot.off_retry_at, time.time())  # not turned off again while the power look catches up
 
-    async def test_from_art_mode_every_way_then_retry_later(self):
+    async def test_from_art_mode_every_way_then_left_on(self):
         rot = self.rotation()
         with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
             self.assertFalse(await rot.turn_off("a test"))
@@ -56,10 +56,9 @@ class TurnOff(Base):
         got = self.tries()
         self.assertEqual(len(got), len(service.OFF_WAYS))
         self.assertFalse(any("Art Mode off first" in g for g in got))
-        self.assertTrue(got[-1].startswith("the TV is still on after holding power, tried 3 ways"))
-        self.assertGreater(rot.off_retry_at, 0)
+        self.assertEqual(got[-1], "the TV is still on after holding power, tried 3 ways; not tried again")
 
-    async def test_outside_art_mode_every_way_then_retry_later(self):
+    async def test_outside_art_mode_every_way_then_left_on(self):
         self.tv.art_mode = "off"  # an app plays
         rot = self.rotation()
         with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
@@ -68,3 +67,44 @@ class TurnOff(Base):
         got = self.tries()
         self.assertIn("Art Mode off first", got[-2])
         self.assertTrue(got[-1].startswith("the TV is still on after holding power, tried 4 ways"))
+
+    def skipped(self):
+        return [e["detail"] for e in events.since(0)[0] if e["kind"] == "off_skipped"]
+
+    async def test_two_off_commands_at_once_hold_power_once(self):
+        self.tv.art_mode = "off"  # an app plays: only the power key stands in the way
+        rot = self.rotation()
+        with mock.patch.object(tvmod, "powered_on", self.on_until(1)):
+            got = await asyncio.gather(rot.power_off(), rot.power_off())
+        self.assertEqual(got, [True, True])
+        self.assertEqual(self.tv.power_keys(), 2)
+        self.assertEqual(len(self.skipped()), 1)
+
+    async def test_two_off_from_art_at_once_hold_power_once(self):
+        rot = self.rotation()
+        with mock.patch.object(tvmod, "powered_on", self.on_until(1)):
+            await asyncio.gather(rot.off_from_art(), rot.off_from_art())
+        self.assertEqual(self.tv.power_keys(), 2)
+
+    async def test_off_just_after_turning_it_off_is_left_alone(self):
+        """The TV still says it's on for a little while as it goes to standby."""
+        rot = self.rotation()
+        with mock.patch.object(tvmod, "powered_on", self.on_until(1)):
+            self.assertTrue(await rot.off_from_art())
+        with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
+            self.assertTrue(await rot.power_off())
+        self.assertEqual(self.tv.power_keys(), 2)
+        self.assertEqual(len(self.skipped()), 1)
+        rot.off_until = 0  # once OFF_SETTLE is over, an off command holds power again
+        with mock.patch.object(tvmod, "powered_on", self.on_until(2)):
+            self.assertTrue(await rot.power_off())
+        self.assertEqual(self.tv.power_keys(), 4)
+
+    async def test_off_again_after_a_failed_turn_off(self):
+        rot = self.rotation()
+        with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
+            self.assertFalse(await rot.turn_off("a test"))
+            keys = self.tv.power_keys()
+            self.assertFalse(await rot.turn_off("a test", anything=True))
+        self.assertGreater(self.tv.power_keys(), keys)  # asked again, it's tried again
+        self.assertEqual(self.skipped(), [])

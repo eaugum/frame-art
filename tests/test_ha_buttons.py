@@ -93,6 +93,14 @@ class Buttons(Base):
         self.assertTrue(self.on)
         self.assertIn("off_skipped", self.kinds())
 
+    async def test_off_from_art_leaves_art_mode_meanwhile(self):
+        """Art Mode goes off between off_from_art's look and turn_off's own: the event log says why it's left on."""
+        with self.power(), mock.patch.object(tvmod.TV, "in_art_mode", side_effect=[True, False]):
+            self.assertFalse(await self.rot.off_from_art())
+        self.assertEqual(self.tv.power_keys(), 0)
+        self.assertEqual([e["detail"] for e in events.since(0)[0] if e["kind"] == "off_skipped"],
+                         ["not in Art Mode: left on"])
+
     async def test_api_routes(self):
         self.rot.on_art = mock.AsyncMock(return_value=True)
         self.rot.off_from_art = mock.AsyncMock(return_value=True)

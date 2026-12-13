@@ -74,7 +74,7 @@ POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event 
 # When the first try leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode off
 # first). Since firmware 1722 (December 2026) holding power in Art Mode fails, so the first try leaves Art Mode
 # before holding power, and the last way here is skipped then (AUG-1920).
-OFF_SETTLE = 90  # seconds after turning the TV off before it's turned off again
+OFF_SETTLE = 90  # seconds after turning the TV off before power is held again: it still says it's on meanwhile
 OFF_LOOK = 3  # seconds between asking whether the TV has gone off, ten times
 OFF_WAYS = (("held 3 s again, on a new connection", 3, False), ("held 5 s", 5, False),
             ("Art Mode off first, then held 3 s", 3, True))
@@ -383,7 +383,7 @@ class Rotation:
         # Wake-on-LAN didn't wake it: off the network (switched off completely), until it's seen on again. A TV that
         # only doesn't answer is in standby, which is normal
         self.gone_at = None
-        self.off_retry_at = 0  # holding power just turned it off, or didn't: not again before this
+        self.off_until = 0  # a turn-off goes on, or just turned the TV off: another holds no power before this
         self.turning_off_until = 0  # Art Mode going off now is ours: back_app isn't opened
         self.timer_at = 0  # when the TV's own Art Mode timer is looked at next
         self.tv_timer = None  # what it was last seen at ("off", "60" ...)
@@ -462,10 +462,15 @@ class Rotation:
         return self.settings()
 
     def fix_showing(self):
-        """What's on the wall now becomes the fixed picture (from Home Assistant's mode select)."""
-        if not self.state["recent"]:
+        """What's on the wall now becomes the fixed picture (from Home Assistant's mode select); while the music's
+        cover is up, what it came in front of."""
+        key, label = (self.state["recent"] or [None])[-1], self.state.d.get("showing")
+        if key and key.startswith("music:"):
+            before = self.state.d.get("before") or {}
+            key, label = before.get("key"), before.get("label")
+        if not key:
             raise ValueError("nothing shown yet")
-        self.hold("fixed", self.state["recent"][-1], self.state.d.get("showing"))
+        self.hold("fixed", key, label)
 
     # MARK: - The hold: the morning picture, tonight's show or a fixed picture stands instead of the rotation
 
@@ -1432,7 +1437,22 @@ class Rotation:
     # MARK: - The TV off, its own timer, and on from the page
 
     async def turn_off(self, why, anything=False):
-        """The TV off: from Art Mode only, unless anything."""
+        """The TV off: from Art Mode only, unless anything. Another off command while one goes on, or just after it
+        turned the TV off, does nothing: the TV says it's on for a while yet, and power held again may bring it back
+        on. Home Assistant sends two when two things want it off at once."""
+        if time.time() < self.off_until:
+            log.info("not turning the TV off again: %s", why)
+            events.add("tv", "off_skipped", "being turned off already, or just turned off: not again", why=why)
+            return True
+        self.off_until = math.inf
+        off = False
+        try:
+            off = await self._turn_off(why, anything)
+            return off
+        finally:
+            self.off_until = time.time() + OFF_SETTLE if off else 0
+
+    async def _turn_off(self, why, anything):
         host = self.cfg["tv_host"]
         async with self.lock:
             if anything:
@@ -1445,6 +1465,7 @@ class Rotation:
                 async with self._tv() as tv:
                     if not await tv.in_art_mode():
                         self._seen("art_mode", False)
+                        events.add("tv", "off_skipped", "not in Art Mode: left on", why=why)
                         return False
                 in_art = True
             self.turning_off_until = time.time() + 40
@@ -1460,7 +1481,6 @@ class Rotation:
         events.add("tv", "turned_off", "turned the TV off%s: %s" % (
             " from Art Mode, leaving Art Mode first" if in_art else "", why), why=why)
         if await self._gone_off(host):
-            self._went_off()
             return True
         for n, (how, seconds, art_off) in enumerate(OFF_WAYS, 2):
             if art_off and in_art:
@@ -1481,19 +1501,12 @@ class Rotation:
                 continue
             if await self._gone_off(host):
                 events.add("tv", "turn_off_try", "the TV went off on try %d: %s" % (n, how), why=why)
-                self._went_off()
                 return True
             events.add("tv", "turn_off_try", "the TV is still on after try %d: %s" % (n, how), why=why)
         log.info("the TV is still on after holding power")
-        events.add("tv", "turn_off_failed", "the TV is still on after holding power, tried %d ways; trying again in "
-                   "%d min" % (len(OFF_WAYS) + (0 if in_art else 1), RETRY_MINUTES), why=why)
-        self.off_retry_at = time.time() + RETRY_MINUTES * 60
+        events.add("tv", "turn_off_failed", "the TV is still on after holding power, tried %d ways; not tried again" % (
+            len(OFF_WAYS) + (0 if in_art else 1)), why=why)
         return False
-
-    def _went_off(self):
-        """Turned off: the power look needs two looks (up to 40 s) to see it, and meanwhile another turn_off would hold
-        power again, on a TV going to standby."""
-        self.off_retry_at = time.time() + OFF_SETTLE
 
     async def _gone_off(self, host):
         """The TV no longer says it's on, within ten looks."""

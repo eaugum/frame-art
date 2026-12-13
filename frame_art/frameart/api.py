@@ -11,13 +11,15 @@ GET  /category?name=Japan  for choosing a picture: what's been on the wall latel
 GET  /thumb?picture=…  a small copy of a picture (a key from /category)
 GET  /tv       whether the TV is off ({"off": true}), asked of the TV; null while Home Assistant doesn't answer
 POST /tv/on    the TV on with Wake-on-LAN through Home Assistant, then back_app opened, without waiting for the TV's
-               turn
+               turn; ?art_mode=1 turns it on in Art Mode instead, and leaves a TV that's on alone
+POST /tv/off   the TV off by holding power, whatever it shows; ?from_art=1 only when it's in Art Mode
 POST /tv/accept?id=<other_tv.id>  "This is my TV" (AUG-1779): the device that answers at tv_host now is the TV Frame
                Art knows, if it's still the one with that id (409 when another answers by then)
-POST /next     a new picture now; ?art_mode=1 puts the TV in Art Mode too; ?what=morning or ?what=tonight shows
-               Morgenbildet or tonight's show instead of one from the rotation. Ends a fixed picture. ?wake=1 (and on
-               /show) turns the TV on first (Wake-on-LAN) when it's off.
-POST /show?picture=…  that picture now, in Art Mode, standing until the next morning picture (a fixed picture)
+POST /next     a new picture now, which ends any hold; ?art_mode=1 puts the TV in Art Mode too; ?what=morning or
+               ?what=tonight holds Morgenbildet or tonight's show instead, which the timer makes and puts up. ?wake=1
+               (and on /show) turns the TV on first (Wake-on-LAN) when it's off.
+POST /show?picture=…  that picture now, in Art Mode, held until /release or another picture
+POST /release  back to the rotation: ends any hold, and the rotation changes the picture at once
 POST /artmode  Art Mode on, with the picture it has
 POST /never    what's on the wall (from a source; showing_key in /status) is never drawn again, and another comes;
                ?picture=… is that picture instead (a key from /category), and the wall only changes if it's on it
@@ -205,7 +207,10 @@ def app(rotation):
 
         async def go():
             await wake(request)
-            return await rotation.change(art_mode=art_mode, what=what, join=not what)
+            if not what:
+                return await rotation.change(art_mode=art_mode, join=True)
+            rotation.hold(what)  # like Home Assistant's buttons: the timer makes it and puts it up
+            return await rotation.art_mode() if art_mode else True
         return await act(request, go)
 
     async def wake(request):

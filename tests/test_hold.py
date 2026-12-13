@@ -8,10 +8,12 @@ import time
 import unittest
 from unittest import mock
 
+from aiohttp.test_utils import TestClient, TestServer
+
 import fakes
-from frameart import __main__ as entry, events, service
+from frameart import __main__ as entry, api, events, service
 from frameart.service import Rotation
-from test_tv_identity import Base
+from test_tv_identity import KEY, Base
 
 OLD_SETTINGS = ("fixed", "morning_time", "morning_days", "away_off", "night_timer_minutes", "music_home_only")
 
@@ -165,6 +167,63 @@ class HoldTest(Base):
         self.assertIn("trying again in %d min" % service.RETRY_MINUTES, failed[-1]["detail"])
         self.assertNotIn("tried", self.rot.state.d)
         self.assertEqual(self.rot.holding()["kind"], "morning")
+
+    async def test_page_and_api_morning_holds_and_is_made_once(self):
+        """POST /next?what=morning (the page's Morning picture button) holds it, like Home Assistant's button: the
+        timer makes it and puts it up, once."""
+        self.tv.art_mode = "off"
+        self.rot.state["changed"] = time.time()  # the rotation's picture isn't due
+        makes = []
+        make = self.rot.make
+
+        def counted(kind):
+            makes.append(kind)
+            return make(kind)
+        self.rot.make = counted
+        client = TestClient(TestServer(api.app(self.rot)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        timer = asyncio.create_task(self.rot.run())
+        self.addCleanup(timer.cancel)
+        r = await client.post("/next?art_mode=1&what=morning", headers=KEY)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.rot.holding()["kind"], "morning")
+        for _ in range(200):
+            if (self.rot.holding() or {}).get("shown"):
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)  # time for a second one, if one were coming
+        self.assertEqual(self.rot.holding()["key"], self.made_today("morning"))
+        self.assertIs(self.rot.holding()["shown"], True)
+        self.assertEqual(makes, ["morning"])
+        self.assertEqual(len(self.tv.uploads), 1)
+        self.assertEqual(self.tv.art_mode, "on")
+
+    async def test_never_on_the_fixed_picture_on_the_wall(self):
+        """Left out while it's on the wall: the hold ends and the next picture comes, without release()'s reset."""
+        key = "My pictures:sample-2.jpg"
+        self.rot.pool(self.rot.by_name["My pictures"])
+        changed = time.time() - 60
+        self.rot.state["recent"], self.rot.state["changed"] = [key], changed
+        self.rot.hold("fixed", key, "My pictures: sample-2.jpg")
+        self.rot.change = mock.AsyncMock(return_value=True)
+        self.rot.release = mock.Mock()
+        self.assertTrue(await self.rot.never())
+        self.assertIsNone(self.rot.holding())
+        self.rot.release.assert_not_called()
+        self.rot.change.assert_awaited_once_with(join=True)
+        self.assertEqual(self.rot.state["changed"], changed)
+
+    async def test_fix_showing_while_music_plays_fixes_what_was_before(self):
+        self.rot.pool(self.rot.by_name["My pictures"])
+        await self.rot._put(b"\xff\xd8 picture", "My pictures: sample-2.jpg", "My pictures:sample-2.jpg", force=False)
+        await self.rot._put(b"\xff\xd8 cover", "Music: song", "music:abc", force=False)
+        self.rot.cfg["music"], self.rot.music, self.rot.music_at = True, {"key": "music:abc"}, time.time()
+        self.assertTrue(self.rot.playing())
+        self.rot.fix_showing()
+        hold = self.rot.holding()
+        self.assertEqual((hold["kind"], hold["key"], hold["label"]),
+                         ("fixed", "My pictures:sample-2.jpg", "My pictures: sample-2.jpg"))
 
     async def test_music_over_hold_without_before_makes_it_again(self):
         self.rot.hold("morning")
