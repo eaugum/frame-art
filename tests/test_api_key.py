@@ -174,20 +174,20 @@ class PictureTest(Api):
         r = await self.check("GET", "/thumb", {"picture": "My pictures:sample-1.jpg"}, KEY, 200)
         self.assertTrue((await r.read()).startswith(b"\xff\xd8"))
         await self.check("POST", "/show", {"picture": "My pictures:sample-2.jpg"}, KEY, 200)
-        self.assertEqual(self.rot.cfg["fixed"]["key"], "My pictures:sample-2.jpg")
+        self.assertEqual(self.rot.holding()["key"], "My pictures:sample-2.jpg")
         # the API's key in the query and the picture as ?picture=
         await self.check("POST", "/show", {"key": fakes.FAKE_KEY, "picture": "My pictures:sample-3.jpg"}, {}, 200)
-        self.assertEqual(self.rot.cfg["fixed"]["key"], "My pictures:sample-3.jpg")
+        self.assertEqual(self.rot.holding()["key"], "My pictures:sample-3.jpg")
         await self.check("GET", "/thumb", {"key": fakes.FAKE_KEY, "picture": "My pictures:sample-3.jpg"}, {}, 200)
 
     async def test_older_callers_with_the_key_another_way(self):
         await self.check("GET", "/thumb", {"key": "My pictures:sample-1.jpg"}, KEY, 200)
         await self.check("POST", "/show", {"key": "My pictures:sample-1.jpg"}, KEY, 200)
-        self.assertEqual(self.rot.cfg["fixed"]["key"], "My pictures:sample-1.jpg")
+        self.assertEqual(self.rot.holding()["key"], "My pictures:sample-1.jpg")
         with mock.patch.object(api, "INGRESS", "127.0.0.1"):  # the page before AUG-1777, through ingress
             await self.check("GET", "/thumb", {"key": "My pictures:sample-2.jpg"}, {}, 200)
             await self.check("POST", "/show", {"key": "My pictures:sample-2.jpg"}, {}, 200)
-        self.assertEqual(self.rot.cfg["fixed"]["key"], "My pictures:sample-2.jpg")
+        self.assertEqual(self.rot.holding()["key"], "My pictures:sample-2.jpg")
 
     async def test_the_key_never_reaches_the_log_or_the_events(self):
         calls = [("POST", "/show", {"key": fakes.FAKE_KEY}, {}),
@@ -203,7 +203,7 @@ class PictureTest(Api):
                 r = await self.client.request(method, path, params=params, headers=headers)
                 self.assertIn(r.status, (400, 404), "%s %s" % (method, path))
                 answers.append(await r.text())
-        self.assertIsNone(self.rot.cfg.get("fixed"), "a picture was chosen")
+        self.assertIsNone(self.rot.holding(), "a picture was chosen")
         self.assertEqual(self.rot._put.await_count, 0)
         try:
             with open(os.path.join(self.data, "events.jsonl"), encoding="utf-8") as f:
@@ -288,7 +288,7 @@ class NowhereTest(Api):
                     for params in [{name: v} for name in names]:
                         r = await self.client.request(method, path, params=params, headers=KEY)
                         self.assertEqual(r.status, 400, "%s %s %r" % (method, path, list(params)))
-        self.assertIsNone(self.rot.cfg.get("fixed"))
+        self.assertIsNone(self.rot.holding())
         self.assertEqual(self.stored_events(), "")
         self.assertNoKey("\n".join(logged.output), "the log")
 

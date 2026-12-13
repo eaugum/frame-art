@@ -92,7 +92,7 @@ class KeysTest(Setup):
         rot = self.rotation()
         fakes.pictures(self.pictures, n=5)
         rot.state["history"] = [{"key": "My pictures:sample-4.jpg", "label": "x", "at": 1}]
-        rot.cfg["fixed"] = {"key": "My pictures:sample-5.jpg", "label": "y", "until": time.time() + 3600}
+        rot.hold("fixed", "My pictures:sample-5.jpg", "y")
         self.assertTrue(rot.thumb("My pictures:sample-4.jpg").startswith(b"\xff\xd8"))
         self.assertTrue(rot.thumb("My pictures:sample-5.jpg").startswith(b"\xff\xd8"))
 
@@ -108,7 +108,7 @@ class KeysTest(Setup):
             self.assertTrue(asyncio.run(rot.choose("My pictures:sample-2.jpg")))
         self.assertEqual(self.museum.asked, [])
         self.assertEqual(put.await_count, 1)
-        self.assertEqual(rot.cfg["fixed"]["key"], "My pictures:sample-2.jpg")
+        self.assertEqual(rot.holding()["key"], "My pictures:sample-2.jpg")
 
     def test_every_offered_key_can_be_chosen(self):
         rot = self.rotation()

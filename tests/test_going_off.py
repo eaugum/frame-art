@@ -14,12 +14,12 @@ from test_tv_identity import MAC, Base
 class MadeWaitsForTheTV(Temp, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.rot = self.rotation(morning=False, tonight=False)
-        self.rot.wanted = lambda: "tonight" if not self.calls else "fixed"
-        self.rot.due = lambda: None if self.calls else "tonight"
+        self.rot.hold("tonight")
         self.calls, self.called = [], asyncio.Event()
 
         async def change(**kw):
-            self.calls.append(kw)  # on the wall: not due any more
+            self.calls.append(kw)
+            self.rot.holding()["key"] = "tonight:today"  # on the TV: not put up again
             self.called.set()
             return True
         self.rot.change = change

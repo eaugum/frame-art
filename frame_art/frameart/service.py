@@ -12,8 +12,9 @@ when someone comes home; it goes off when the night starts, after night_timer_mi
 and when nobody is home.
 
 The rotation draws from the sources that are ticked on the add-on's page (sources_off are the others); they're grouped
-in categories only to be found. A picture chosen on the add-on's page (a fixed picture) stands until the next Morgenbildet,
-then the rotation goes on. What wins is decided in one place, wanted().
+in categories only to be found. The morning picture, tonight's show or a picture chosen on the add-on's page (a fixed
+picture) can be held (state["hold"]): it stands until another picture is asked for or it's released, then the rotation
+goes on. What wins is decided in one place, wanted().
 
 Frame TV's screensaver (AUG-1494) says so with POST /saver: Art Mode on, and with screensaver_stasera what we watch and
 want to start in Stasera, with the title, in turn with the interval, until Art Mode goes off. Art Mode going off while
@@ -22,7 +23,7 @@ the TV is on opens Frame TV, since the remote's keys only give the TV's own Art 
 Follow the music (AUG-1495): while Spotify plays (read from Home Assistant), the album's cover with the song, a picture
 per song, in front of everything else. A few minutes after it stops, what was on the wall before comes back.
 
-What the add-on's page changes (SETTINGS, and the fixed picture) is kept in settings.json, before the add-on's options.
+What the add-on's page changes (SETTINGS) is kept in settings.json, before the add-on's options.
 """
 import asyncio
 import contextlib
@@ -55,6 +56,7 @@ PICK_QUIET = 5  # seconds after the TV or Art Mode comes on when the picture the
 MADE_RETRY_MINUTES = 15  # Stasera didn't answer
 MADE_UNSEEN_MINUTES = 10  # the TV off this soon after Morgenbildet or tonight's show: it stays until it's seen
 MADE = ("morning", "tonight")
+HOLDS = MADE + ("fixed",)  # what can hold the wall: a picture we make, or one chosen (state["hold"])
 EVENT_SOURCES = ("morning", "tonight", "music", "saver")  # a picture's kind -> the event log's source; else rotation
 MODES = ("shuffle", "category")  # "category" only from older callers: it becomes that category's sources
 SAVER = {"watching": "watching", "wantToStart": "want_to_start"}  # Stasera's lists for the screensaver -> the heading
@@ -243,6 +245,8 @@ STATE = {
     "next": (None, _only(_fields(key=_str, label=_str))),
     "before": (None, _only(_fields(key=_str, label=lambda x: x is None or _str(x)))),
     "unseen": (None, _only(_str)),
+    "hold": (None, _only(_fields(kind=lambda x: x in HOLDS, shown=lambda x: isinstance(x, bool),
+                                 key=lambda x: x is None or _str(x), label=lambda x: x is None or _str(x)))),
     "woke_at": (None, _only(_num)),
     "slept": (None, _only(_num)),
     # The TV Frame Art knows (AUG-1779); damaged: as if none, and the next TV that answers is remembered
@@ -451,7 +455,7 @@ class Rotation:
             off = [s.name for s in self.sources if s.category in cats]
         self._keep({"sources_off": off, "mode": "shuffle"})
 
-    # MARK: - Settings: the schedule, the mode and the fixed picture
+    # MARK: - Settings: the schedule and the mode
 
     def _saved(self):
         try:
@@ -502,8 +506,8 @@ class Rotation:
             if kind + "_time" in clean and kind + "_days" not in clean and self.cfg.get(kind + "_days"):
                 clean[kind + "_days"] = [dict(d, **{"from": clean[kind + "_time"]})
                                          if clean[kind + "_time"] < d["until"] else d for d in self.days(kind)]
-        if ("mode" in clean or "sources_off" in clean) and self.cfg.get("fixed"):
-            clean["fixed"] = None
+        if ("mode" in clean or "sources_off" in clean) and (self.holding() or {}).get("kind") == "fixed":
+            self.release("a new mode or new sources")
         resumed = clean.get("paused") is False and self.cfg.get("paused")
         if clean.get("tv_timer_off") and not self.cfg.get("tv_timer_off", True):
             self.timer_at = 0  # turned on: the TV's timer and light sensor are turned off at once (in Art Mode)
@@ -516,56 +520,68 @@ class Rotation:
     # Kept for the API's /schedule
     set_schedule = set_settings
 
-    def fixed(self):
-        """The picture you chose, while it stands: until the first morning_time after it was chosen."""
-        f = self.cfg.get("fixed")
-        if f and time.time() >= f.get("until", 0):
-            log.info("the fixed picture has had its time; back to the rotation")
-            events.add("rotation", "fixed_over", "the fixed picture has had its time; back to the rotation",
-                       why="the next morning picture")
-            self._keep({"fixed": None})
-            return None
-        return f
-
     def fix_showing(self):
         """What's on the wall now becomes the fixed picture (from Home Assistant's mode select)."""
         if not self.state["recent"]:
             raise ValueError("nothing shown yet")
-        self._keep({"fixed": {"key": self.state["recent"][-1], "label": self.state.d.get("showing"),
-                              "until": self._next_morning()}})
-        log.info("fixed what's showing until the next Morgenbildet")
-        events.add("rotation", "fixed", "%s, until the next morning picture" % self.state.d.get("showing"))
+        self.hold("fixed", self.state["recent"][-1], self.state.d.get("showing"))
 
-    def _next_morning(self):
-        now = self.now()
-        for i in range(8):
-            w = self._window("morning", now.date() + datetime.timedelta(days=i))
-            if w and w[0] > now:
-                return w[0].timestamp()
-        at = datetime.datetime.combine(now.date(), self._clock("morning_time"), tzinfo=self.zone)
-        if at <= now:
-            at = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), self._clock("morning_time"),
-                                           tzinfo=self.zone)
-        return at.timestamp()
+    # MARK: - The hold: the morning picture, tonight's show or a fixed picture stands instead of the rotation
+
+    def holding(self):
+        return self.state.d.get("hold")
+
+    def hold(self, kind, key=None, label=None):
+        """kind ('morning', 'tonight' or 'fixed') stands until another picture is asked for or it's released. A
+        picture we make is made and put up by the timer; a fixed one is on the wall already."""
+        if kind not in HOLDS:
+            raise ValueError("nothing called %s can be held" % kind)
+        self.state["hold"] = {"kind": kind, "key": key, "label": label, "shown": kind == "fixed", "at": time.time()}
+        self.state.d.pop("unseen", None)  # a new hold of the same kind is made again
+        self.state.save()
+        log.info("holding %s", label or kind)
+        events.add(kind if kind in EVENT_SOURCES else "rotation", "held", "holding %s" % (label or kind))
+        self.wake.set()
+
+    def release(self, why):
+        """Back to the rotation, which changes the picture at once: a held picture that was never seen isn't shown
+        later either."""
+        if not self._end_hold(why):
+            return
+        self.state["changed"], self.counts_from = 0, 0
+        self.state.save()
+        self.wake.set()
+
+    def _end_hold(self, why):
+        """The hold ends; the picture on the wall stays until the next change. False when nothing was held."""
+        hold = self.state.d.pop("hold", None)
+        if not hold:
+            return False
+        self.state.d.pop("unseen", None)
+        self.state.save()
+        what = hold["label"] or hold["kind"]
+        log.info("no longer holding %s: %s", what, why)
+        events.add(hold["kind"] if hold["kind"] in EVENT_SOURCES else "rotation", "released",
+                   "no longer holding %s" % what, why=why)
+        return True
+
+    def _end_held(self, kind, why):
+        """kind can't be made (from a thread: the timer isn't woken, the hold only ends)."""
+        if (self.holding() or {}).get("kind") == kind:
+            self._end_hold(why)
 
     def wanted(self):
         """What should be on the wall now: the first of these that has something to say (AUG-1490).
 
         1. Follow the music, while music plays (AUG-1495)
-        2. What you chose yourself: a fixed picture ("next" is a change right away)
-        3. Morgenbildet and tonight's show; a fixed picture is ended by Morgenbildet, not by tonight's show
-        4. The screensaver, with Stasera's pictures (AUG-1494)
-        5. The rotation, in its mode
+        2. A held picture: the morning picture, tonight's show or a fixed one
+        3. The screensaver, with Stasera's pictures (AUG-1494)
+        4. The rotation, in its mode
         """
         if self.playing():
             return "music"
-        if self.fixed():
-            return "fixed"
-        due = self.due()
-        if due:
-            return due
-        if self.held():
-            return self.window_now()[0]
+        if self.holding():
+            return self.holding()["kind"]
         if self.saver and self.cfg.get("screensaver_stasera", True) and self.stasera.state() == "linked":
             return "saver"
         return "rotation"
@@ -612,7 +628,7 @@ class Rotation:
         or an address."""
         name, _, key = full.partition(":")
         return (key in ((self.state["pools"].get(name) or {}).get("keys") or [])
-                or full == (self.cfg.get("fixed") or {}).get("key")
+                or full == (self.holding() or {}).get("key")
                 or any(h.get("key") == full for h in self.state["history"]))
 
     @limits.in_job
@@ -790,12 +806,14 @@ class Rotation:
                     log.info("nothing in Stasera tonight")
                     events.add(kind, "nothing", "nothing in Stasera tonight")
                     self.state["made"][kind] = self.state["made"][kind + "_none"] = today  # not again today
+                    self._end_held(kind, "nothing in Stasera tonight")
                     self.state.save()
                     return None
                 img, label = made.poster(items[0], self.stasera), "Tonight: %s" % (items[0].get("title") or "?")
         except Unlinked:
             log.info("Stasera isn't linked: link it on the add-on's page")
             events.add(kind, "unlinked", "Stasera isn't linked")
+            self._end_held(kind, "Stasera isn't linked")
             return None
         except Exception as e:
             log.warning("couldn't make %s (%s: %s)", kind, type(e).__name__, e)
@@ -873,7 +891,8 @@ class Rotation:
 
     def prepared(self, what=None):
         """The picture for the next change, made once and kept until it's on the TV (the TV may be off for hours).
-        what ('morning' or 'tonight') makes that one now; otherwise one that's due comes before the rotation."""
+        what ('morning' or 'tonight') makes that one now; otherwise a held one not yet put up comes before the
+        rotation."""
         if what == "music":
             return self.make_music()
         if what == "saver":
@@ -882,7 +901,8 @@ class Rotation:
                 return got
             what = None  # the rotation, rather than nothing
         meta = self.state.d.get("next")
-        kind = what or self.due()
+        hold = self.holding()
+        kind = what or (hold["kind"] if hold and hold["kind"] in MADE and not hold["shown"] else None)
         if meta and meta.get("made") and meta["key"] != "%s:%s" % (kind, self.now().date().isoformat()):
             meta = None  # yesterday's, or Morgenbildet still waiting when it's time for the poster
         if meta and kind and not meta.get("made"):
@@ -909,20 +929,22 @@ class Rotation:
 
     async def change(self, art_mode=False, what=None, join=False):
         """A new picture. With art_mode, the TV goes to Art Mode too (Home Assistant, Frame TV); the timer never does.
-        what: 'morning' or 'tonight' for that one now. It ends a fixed picture (the timer doesn't change one).
-        join: someone asked, and a new picture on its way is what they want: clicks don't queue up a picture each."""
+        what: 'morning' or 'tonight' for that one now. Another picture than the held one ends the hold; music and the
+        screensaver don't (wanted() puts the hold before the screensaver). join: someone asked, and a new picture on
+        its way is what they want: clicks don't queue up a picture each."""
         if join and self.making.locked():
             async with self.making:
                 pass
             return await self.art_mode() if art_mode else True
         async with self.making:
-            ok = await self._change(art_mode, what)
-            if ok and self.cfg.get("fixed") and what != "music":
-                self._keep({"fixed": None})
-            return ok
+            hold = self.holding()
+            if hold and what not in OWN and what != hold["kind"]:
+                # not release(): this change is the new picture, so the rotation mustn't change it again at once
+                self._end_hold("%s asked for" % (what or "a new picture"))
+            return await self._change(art_mode, what)
 
     async def choose(self, full):
-        """A picture you chose on the add-on's page: shown now, in Art Mode, standing until the next Morgenbildet."""
+        """A picture you chose on the add-on's page: shown now, in Art Mode, held until another is asked for."""
         src = self.source_of(full)
         if not src:
             raise ValueError("no source called %s" % full.split(":", 1)[0])
@@ -938,9 +960,7 @@ class Rotation:
                 raise ValueError("that picture can't be used (%s)" % e)
             async with self.lock:
                 await self._put(*got, force=True)
-            self._keep({"fixed": {"key": full, "label": got[1], "until": self._next_morning()}})
-            log.info("fixed until %s", datetime.datetime.fromtimestamp(self.cfg["fixed"]["until"], self.zone))
-            events.add("rotation", "fixed", "%s, until the next morning picture" % got[1])
+            self.hold("fixed", full, got[1])
         return True
 
     def showing_key(self):
@@ -960,11 +980,15 @@ class Rotation:
         self.state["history"] = [h for h in self.state["history"] if h["key"] != key]
         if os.path.exists(self._thumb_path(key)):
             os.remove(self._thumb_path(key))
-        if (self.cfg.get("fixed") or {}).get("key") == key:
-            self._keep({"fixed": None})
         self.state.save()
         log.info("never again: %s", key)
         events.add("rotation", "never", "never again: %s" % key)
+        hold = self.holding()
+        if hold and hold["kind"] == "fixed" and hold["key"] == key:
+            if key == showing:
+                self._end_hold("left out")  # the change below is the next picture
+            else:
+                self.release("left out")
         return await self.change(join=True) if key == showing else True
 
     async def _change(self, force, what=None):
@@ -1060,7 +1084,7 @@ class Rotation:
             self.selecting = (content_id, time.time())
             await tv.show(content_id, now=art_mode)
             log.info("%s %s (%s)", "showing" if art_mode else "ready for Art Mode:", label, content_id)
-            kind, _, day = key.partition(":")
+            kind = key.split(":", 1)[0]
             events.add(kind if kind in EVENT_SOURCES else "rotation", "shown" if art_mode else "ready",
                        ("showing %s" if art_mode else "ready for Art Mode (the TV isn't in it): %s") % label)
             if await tv.slideshow_on():
@@ -1078,11 +1102,10 @@ class Rotation:
             self.state.d.pop("unseen", None)
             if kind in MADE and not art_mode:
                 self._unseen(kind, "the TV isn't in Art Mode")
-            if kind in MADE:
-                w = self.window_now()
-                if w and w[0] == kind:
-                    self.state["made"][kind] = day  # one asked for before its time doesn't use up today's
-            elif kind not in OWN:
+            hold = self.holding()
+            if hold and kind == hold["kind"]:  # on the TV; it stands once it's been in Art Mode
+                hold.update(key=key, label=label, shown=hold["shown"] or art_mode)
+            if kind not in MADE + OWN:
                 self.state["history"] = (self.state["history"] + [{"key": key, "label": label,
                                                                     "at": int(time.time())}])[-HISTORY:]
                 old = time.time() - REPEAT_DAYS_MAX * 86400
@@ -1291,10 +1314,10 @@ class Rotation:
             events.add("rotation", "counts", "a new picture in %g min" % (self.interval() / 60), why=why)
 
     def _made_over(self):
-        """The picture on the wall is Morgenbildet or tonight's show, seen, and its time is over (not held, not
-        fixed): the TV coming on at night after a day off shouldn't bring back this morning's picture."""
+        """The picture on the wall is Morgenbildet or tonight's show, seen, and no longer held: the TV coming on at
+        night after a day off shouldn't bring back this morning's picture."""
         kind = (self.state["recent"][-1] if self.state["recent"] else "").split(":", 1)[0]
-        return kind in MADE and not self.state.d.get("unseen") and not self.fixed() and not self.held()
+        return kind in MADE and not self.state.d.get("unseen") and not self.holding()
 
     def change_at(self):
         """When the rotation changes the picture next."""
@@ -1332,6 +1355,9 @@ class Rotation:
         self.waiting = False
         if name == "art_mode":
             self.state.d.pop("unseen", None)
+            hold = self.holding()
+            if hold and hold["kind"] == kind:
+                hold["shown"] = True
             events.add(kind, "seen", "%s is on the wall; the rotation counts from now" % (
                 "the morning picture" if kind == "morning" else "tonight's show"), why="Art Mode came on again")
         self.state.save()
@@ -1500,13 +1526,15 @@ class Rotation:
             await asyncio.sleep(MUSIC_LOOK)
 
     async def _after_music(self, want):
-        """The music stopped: what was on the wall before it comes back, unless Morgenbildet or tonight's show has
-        its turn. Raises when the TV doesn't answer, and it's tried again."""
+        """The music stopped: what was on the wall before it comes back, unless a held Morgenbildet or tonight's show
+        wasn't it (it's made then). Raises when the TV doesn't answer, and it's tried again."""
         self.state.d.pop("music_shown", None)
         b = self.state.d.get("before")
-        if not b or want in MADE or not os.path.exists(self.before_path):
-            if want in MADE and self.held():  # it stands: on the wall again, made anew
-                self.state["made"].pop(want, None)
+        hold = self.holding()
+        if want in MADE and not (b and b["key"] == hold["key"]):
+            hold.update(key=None, shown=False)  # not what the music came in front of: made and put up now
+            b = None
+        if not b or not os.path.exists(self.before_path):
             self.state.d.pop("before", None)
             self.state.save()
             return
@@ -2143,27 +2171,23 @@ class Rotation:
                                "sources_on": [n for n in names if n not in off],
                                "pictures": sum(counts) if counts else None, "unread": len(names) - len(counts),
                                **{f: sum(left_out[n][f] for n in names) for f in ("hidden", "seen", "unfit")}})
-        fixed = self.fixed()
-        # no next change while the music or a fixed picture stands, or while it waits for Art Mode
-        rotating = not fixed and not self.playing() and not self.waiting and not self.cfg.get("paused")
+        hold = self.holding()
+        # no next change while the music or a held picture stands, or while it waits for Art Mode
+        rotating = not hold and not self.playing() and not self.waiting and not self.cfg.get("paused")
         return {"version": __version__, "showing": self.state.d.get("showing"), "changed": int(self.state["changed"]),
                 "next": int(self.change_at()) if self.state["changed"] and rotating else None,
                 "interval_minutes": interval / 60, "sources": [s.name for s in self.sources],
                 "source_categories": {s.name: s.category for s in self.sources},
                 "pools": pools, "left_out": left_out, "schedule": self.schedule(), "settings": self.settings(),
-                "mode": "fixed" if fixed else "shuffle", "category": self._one_category(),
+                "mode": "fixed" if hold and hold["kind"] == "fixed" else "shuffle", "category": self._one_category(),
                 "reading": bool(self.reading),
-                "categories": categories, "fixed": fixed, "wanted": self.wanted(),
+                "categories": categories, "hold": hold, "wanted": self.wanted(),
                 "stasera": self.stasera.state(), "pairing": self.stasera.pairing,
                 "busy": self.making.locked() or self.lock.locked(),
                 "saver": self.saver, "showing_key": self.showing_key(),
                 "home_entity": self.home_entity(), "sleep_entity": self.cfg.get("sleep_entity") or "",
                 "tv_timer": self.tv_timer, "tv_sensor": self.tv_sensor,
                 "known_tv": self.state.d.get("tv"), "other_tv": self.other,
-                "window": {"kind": w[0], "from": w[1].strftime("%H:%M"),
-                           "until": w[2].strftime("%H:%M") if w[2] else None}
-                if (w := self.window_now()) else None,
-                "held": self.held(), "night": self.was_night,
                 "tv": {"power": self.seen["power"], "activity": self.activity(),
                        "art_mode": False if self.seen["power"] is False else self.seen["art_mode"]},
                 "music": {k: self.music[k] for k in ("album", "artist", "title")}
@@ -2280,9 +2304,7 @@ class Rotation:
     def _reason(self, want):
         """Why the timer changes the picture now, for the event log."""
         if want in MADE:
-            w = self._window(want, self.now().date())
-            return "%s%s" % ("the morning picture" if want == "morning" else "tonight's show",
-                             ", %s–%s" % (w[0].strftime("%H:%M"), w[1].strftime("%H:%M")) if w else "")
+            return "the morning picture" if want == "morning" else "tonight's show"
         if want == "music":
             return "Follow the music"
         return "%s, every %g min" % ("the screensaver" if want == "saver" else "the rotation", self.interval() / 60)
@@ -2319,7 +2341,8 @@ class Rotation:
             elif want == "rotation" and self.cfg.get("paused"):
                 await self._nap(60)  # resumed on the page or from Home Assistant
                 continue
-            elif want == "fixed" or (want in MADE and not self.due()) or (want in ("rotation", "saver") and wait > 0):
+            elif want == "fixed" or (want in MADE and self.holding()["key"]) or (
+                    want in ("rotation", "saver") and wait > 0):
                 await self._nap(min(wait, 60) if wait > 0 else 60)  # the API moves the time; look each minute
                 continue
             elif want in MADE and self.seen["power"] is False and self.art_while_off is None:
@@ -2350,7 +2373,7 @@ class Rotation:
                 # (and not once it's been seen out of Art Mode, after the first couple of minutes)
                 since = time.time() - self.woke_at
                 woke = want in MADE and since < WOKE_MINUTES * 60 and (since < 120 or self.seen["art_mode"] is not False)
-                job = self.change(art_mode=woke, what=want if want in OWN else None)
+                job = self.change(art_mode=woke, what=want if want in OWN + MADE else None)
             try:
                 with events.because(why):
                     ok = (await job) is not False

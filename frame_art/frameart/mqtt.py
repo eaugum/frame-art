@@ -174,8 +174,7 @@ class Device:
             BASE + "/wanted": s["wanted"],
             BASE + "/showing": json.dumps({"title": title or "Not changed yet", "source": source or None,
                                            "category": s["source_categories"].get(source),
-                                           "changed": s["changed"] or None, "next": s["next"],
-                                           "fixed_until": (s["fixed"] or {}).get("until")}, ensure_ascii=False),
+                                           "changed": s["changed"] or None, "next": s["next"]}, ensure_ascii=False),
         }
         for key, on in (("tv_on", s["tv"]["power"]), ("art_mode", s["tv"]["art_mode"])):
             out["%s/%s" % (BASE, key)] = "None" if on is None else "ON" if on else "OFF"  # None: unknown
