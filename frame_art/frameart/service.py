@@ -1229,7 +1229,8 @@ class Rotation:
                         self.seen["art_mode"] = None  # known again when the art channel answers
             except Exception as e:  # a save that fails doesn't end the watching until a restart (AUG-1778)
                 log.warning("watching the TV's power: %s: %s", type(e).__name__, e)
-            if self.seen["art_mode"] and time.time() >= self.timer_at:
+            # Not while a change holds the lock: _tv_timer waits for it, and the power look must go on; next look then
+            if self.seen["art_mode"] and time.time() >= self.timer_at and not self.lock.locked():
                 try:
                     await self._tv_timer()
                 except Exception as e:
@@ -1507,6 +1508,46 @@ class Rotation:
         if not await threads.run(tvmod.powered_on, self.cfg["tv_host"], 4):
             return True
         return await self.turn_off(events.why() or "asked to", anything=True)
+
+    async def on_art(self):
+        """Home Assistant's "on, in Art Mode": the TV on when it's off, then Art Mode with what's on the wall. A TV
+        that's on already is left alone, in an app too. True when the TV is on in the end."""
+        host = self.cfg["tv_host"]
+        if await threads.run(tvmod.powered_on, host, 4):
+            async with self._tv() as tv:  # asked of the TV: seen may be old
+                in_art = await tv.in_art_mode()
+            events.add("tv", "on_art_skipped", "the TV is on already: %s" % (
+                "in Art Mode" if in_art else "in an app, left as it is"))
+            return True
+        if not await self.turn_on():
+            return False
+        on = False
+        for _ in range(10):
+            on = await threads.run(tvmod.powered_on, host, 4)
+            if on:
+                break
+            await asyncio.sleep(3)
+        if not on:
+            events.add("tv", "turn_on_failed", "the TV didn't come on: it's off the network")
+            return False
+        self.woke_at = time.time()  # a held picture goes up in Art Mode now (run)
+        try:
+            await self.art_mode()
+        except Exception as e:
+            log.info("no Art Mode after turning the TV on (%s: %s)", type(e).__name__, e)
+        return True
+
+    async def off_from_art(self):
+        """Home Assistant's "off, from Art Mode": only when the TV is in Art Mode now; in an app it's left on."""
+        if not await threads.run(tvmod.powered_on, self.cfg["tv_host"], 4):
+            return True
+        async with self._tv() as tv:
+            in_art = await tv.in_art_mode()
+        if not in_art:
+            self._seen("art_mode", False)
+            events.add("tv", "off_skipped", "not in Art Mode: left on")
+            return False
+        return await self.turn_off(events.why() or "asked to", anything=False)
 
     async def _tv_timer(self):
         """The TV's own Art Mode timer ("Sleep After") and its light sensor off, with tv_timer_off, so Home Assistant

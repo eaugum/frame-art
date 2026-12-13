@@ -216,12 +216,22 @@ def app(rotation):
     async def tv_on(request):
         log.info("asked to turn the TV on")
         events.add("api", "tv_on", "turn the TV on")
+        if request.query.get("art_mode") == "1":
+            return await act(request, rotation.on_art)
         return await act(request, rotation.wake_up)
 
     async def tv_off(request):
         log.info("asked to turn the TV off")
         events.add("api", "tv_off", "turn the TV off")
+        if request.query.get("from_art") == "1":
+            return await act(request, rotation.off_from_art)
         return await act(request, rotation.power_off)
+
+    async def release(request):
+        log.info("asked to go back to the rotation")
+        events.add("api", "release", "back to the rotation")
+        rotation.release("asked to")
+        return web.json_response(dict(rotation.status(), ok=True), headers=CORS)
 
     async def tv_accept(request):
         wanted = request.query.get("id", "")
@@ -423,7 +433,7 @@ def app(rotation):
                   web.get("/category", category), web.get("/thumb", thumb), web.get("/tv", tv),
                   web.get("/tv/info", tv_info), web.post("/tv/settings", tv_settings),
                   web.post("/tv/report", tv_report), web.post("/tv/on", tv_on),
-                  web.post("/tv/off", tv_off), web.post("/tv/accept", tv_accept),
+                  web.post("/tv/off", tv_off), web.post("/tv/accept", tv_accept), web.post("/release", release),
                   web.get("/events", event_log), web.get("/events/export", export), web.post("/event", app_event),
                   web.post("/show", show),
                   web.post("/next", next_), web.post("/artmode", artmode), web.post("/never", never),
