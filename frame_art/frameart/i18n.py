@@ -170,8 +170,6 @@ PAGE = {
     "tv_off_note": "It takes half a minute before the picture comes.",
     "turn_on": "Turn on",
     "cancel": "Cancel",
-    "today_at": "today at {time}",
-    "tomorrow_at": "tomorrow at {time}",
     "reading": "reading …",
     "n_pictures": "{n} pictures",
     "no_pictures": "no pictures",

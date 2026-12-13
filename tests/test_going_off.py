@@ -1,5 +1,5 @@
 """08.12.2026's log: tonight's show was tried every 5 min for nearly two hours while the TV was off; Frame TV's
-screensaver asked for Art Mode while the schedule turned the TV off; and the schedule held power a second time before
+screensaver asked for Art Mode while Frame Art turned the TV off; and it held power a second time before
 the power look had seen the TV go off."""
 import asyncio
 import time

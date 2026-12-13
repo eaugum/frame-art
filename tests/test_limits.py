@@ -45,11 +45,7 @@ EPS = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 64 36\n%%EndComments\nshowpa
 
 
 class RotationOnly(Temp):
-    """The morning picture and tonight's show off, so a change takes a picture from the rotation at any time of day: in the
-    morning window it would make the morning picture and put it on a TV that isn't here."""
-
-    def rotation(self, **more):
-        return super().rotation(**dict({"morning": False, "tonight": False}, **more))
+    """The rotation alone: a change takes a picture from it."""
 
 
 class OpenImageTest(unittest.TestCase):

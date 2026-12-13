@@ -284,7 +284,7 @@ class TV:
 
     async def power_off(self, seconds=3):
         """The TV to standby: power held for 3 s, as Home Assistant does for The Frame (a short press only goes
-        between Art Mode and TV). From Art Mode, or from anything when nobody's home."""
+        between Art Mode and TV). The callers decide where it's from: Art Mode, or anything when asked to."""
         events.expect("power_off")
         await self._keys(SendRemoteKey.hold("KEY_POWER", seconds))
 

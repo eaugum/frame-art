@@ -463,7 +463,8 @@ Home Assistant's own picture of the player (`/api/media_player_proxy/…`); a pl
 picture, and the log says so once.
 
 It goes in front of everything else, but doesn't turn on Art Mode by itself. Three minutes after the music stops, the
-picture from before comes back. 
+picture from before comes back.
+
 ## In Home Assistant (MQTT)
 
 With the Mosquitto broker add-on and the MQTT integration, Frame Art shows up as the device **Frame Art**, with nothing

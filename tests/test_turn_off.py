@@ -32,7 +32,7 @@ class TurnOff(Base):
         self.assertEqual(self.tv.power_keys(), 2)
         self.assertEqual(self.tries(), [])
 
-    async def test_nobody_home_in_art_mode_leaves_it_first_too(self):
+    async def test_anything_in_art_mode_leaves_it_first_too(self):
         rot = self.rotation()
         with mock.patch.object(tvmod, "powered_on", self.on_until(1)):
             self.assertTrue(await rot.turn_off("a test", anything=True))
@@ -60,7 +60,7 @@ class TurnOff(Base):
         self.assertGreater(rot.off_retry_at, 0)
 
     async def test_outside_art_mode_every_way_then_retry_later(self):
-        self.tv.art_mode = "off"  # an app plays, nobody home
+        self.tv.art_mode = "off"  # an app plays
         rot = self.rotation()
         with mock.patch.object(tvmod, "powered_on", lambda host, timeout=10: True):
             self.assertFalse(await rot.turn_off("a test", anything=True))
