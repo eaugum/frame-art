@@ -132,7 +132,7 @@ class KeysTest(Setup):
             json.dump({"history": [{"key": "My pictures:/etc/hostname", "label": "x", "at": 1}],
                        "pools": {"My pictures": {"at": 1, "keys": ["../x.jpg"], "wide": True}}}, f)
         rot = self.rotation()
-        self.assertEqual(rot.wanted(), "fixed")
+        self.assertEqual(rot.wanted(), "rotation")  # an old fixed picture in settings.json is left out
         with self.assertRaises(sources.Skip):
             rot.thumb("My pictures:../x.jpg")  # listed once, but not inside the folder
         jpeg, label, key = rot.pick()

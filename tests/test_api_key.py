@@ -294,15 +294,18 @@ class NowhereTest(Api):
 
     async def test_settings_event_has_the_checked_values(self):
         with self.assertLogs(level="DEBUG") as logged:
-            r = await self.client.post("/settings", json={"morning_time": "07:05:00",
-                                                          "categories_off": [fakes.FAKE_KEY]}, headers=KEY)
+            r = await self.client.post("/settings", json={"keep": " 4 ", "categories_off": [fakes.FAKE_KEY]},
+                                       headers=KEY)
             self.assertEqual(r.status, 200)
-            r = await self.client.post("/schedule", json={"interval_minutes": "45"}, headers=KEY)
+            r = await self.client.post("/settings", json={"interval_minutes": "45"}, headers=KEY)
             self.assertEqual(r.status, 200)
+            r = await self.client.post("/schedule", json={"interval_minutes": "50"}, headers=KEY)
+            self.assertIn(r.status, (404, 405))  # the schedule's old name for /settings is gone
         stored = self.stored_events()
-        self.assertIn("morning_time=07:05", stored)
-        self.assertNotIn("07:05:00", stored)
+        self.assertIn("keep=4", stored)
+        self.assertNotIn(" 4 ", stored)
         self.assertIn("interval_minutes=45", stored)
+        self.assertNotIn("interval_minutes=50", stored)
         export = await (await self.client.get("/events/export", headers=KEY)).text()
         for where, text in (("events.jsonl", stored), ("/events/export", export),
                             ("the log", "\n".join(logged.output))):

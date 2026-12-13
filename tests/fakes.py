@@ -21,8 +21,8 @@ def pictures(folder, n=3, size=(1920, 1080)):
 
 def options(pictures_dir, **more):
     """The add-on's options with the TV at 127.0.0.1, no Home Assistant, MQTT or Stasera, and one folder source."""
-    cfg = {"tv_host": "127.0.0.1", "language": "en", "api_key": FAKE_KEY, "weather_entity": "", "home_entity": "",
-           "sleep_entity": "", "calendars": [], "price_entity": "", "stasera_url": "", "back_app": "",
+    cfg = {"tv_host": "127.0.0.1", "language": "en", "api_key": FAKE_KEY, "weather_entity": "", "calendars": [],
+           "price_entity": "", "stasera_url": "", "back_app": "",
            "services": [],
            "sources": [{"category": "My pictures", "name": "My pictures", "type": "folder", "query": pictures_dir}]}
     cfg.update(more)

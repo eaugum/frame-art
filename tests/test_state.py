@@ -178,20 +178,22 @@ class SavesTest(Temp):
         self.assertEqual([n for n in os.listdir(self.data) if n.startswith("state.json.")], [])
 
     def test_a_state_from_0_45_0_loads_as_it_was(self):
-        old = dict(sample_state(), never=["My pictures:gone-1.jpg"], unfit=["My pictures:gone-2.jpg"], changed=17.5,
-                   made={"morning": "2026-11-27", "tonight_none": "2026-11-26"}, tried={"tonight": 1764200000.5},
-                   history=[{"key": "My pictures:sample-1.jpg", "label": "My pictures: sample-1.jpg", "at": 9}],
-                   shown_at={"My pictures:sample-1.jpg": 9}, showing="My pictures: sample-1.jpg",
-                   next={"label": "My pictures: sample-2.jpg", "key": "My pictures:sample-2.jpg", "made": False},
-                   before={"key": "My pictures:sample-1.jpg", "label": None}, music_shown="music:abc",
-                   unseen="morning", woke="2026-11-27T07:00:00+01:00", woke_at=1764223200.1, slept=1764190000)
+        """All but the schedule's keys, which are gone."""
+        kept = dict(sample_state(), never=["My pictures:gone-1.jpg"], unfit=["My pictures:gone-2.jpg"], changed=17.5,
+                    history=[{"key": "My pictures:sample-1.jpg", "label": "My pictures: sample-1.jpg", "at": 9}],
+                    shown_at={"My pictures:sample-1.jpg": 9}, showing="My pictures: sample-1.jpg",
+                    next={"label": "My pictures: sample-2.jpg", "key": "My pictures:sample-2.jpg", "made": False},
+                    before={"key": "My pictures:sample-1.jpg", "label": None}, music_shown="music:abc",
+                    unseen="morning")
+        old = dict(kept, made={"morning": "2026-11-27", "tonight_none": "2026-11-26"}, tried={"tonight": 1764200000.5},
+                   woke="2026-11-27T07:00:00+01:00", woke_at=1764223200.1, slept=1764190000)
         with open(self.path, "w") as f:
             json.dump(old, f, indent=1)
         state = State(self.path)
-        self.assertEqual(state.d, old)
+        self.assertEqual(state.d, kept)
         state.save()
         with open(self.path) as f:
-            self.assertEqual(json.load(f), old)
+            self.assertEqual(json.load(f), kept)
 
 
 class BadTest(Temp):
@@ -262,7 +264,6 @@ class WrongShapeTest(Temp, unittest.IsolatedAsyncioTestCase):
         rot = self.rotation()
         rot.status()
         rot.wanted()
-        rot.due()
         rot.prepared()
         await rot.gallery("My pictures")
         self.assertTrue(rot.pick())
@@ -284,22 +285,20 @@ class WrongShapeTest(Temp, unittest.IsolatedAsyncioTestCase):
         good = {"uploaded": [{"content_id": "MY_F0001", "key": "My pictures:sample-1.jpg", "at": 1}],
                 "recent": ["My pictures:sample-1.jpg"], "never": ["My pictures:sample-3.jpg"],
                 "history": [{"key": "My pictures:sample-1.jpg", "label": "My pictures: sample-1.jpg", "at": 5}],
-                "shown_at": {"My pictures:sample-1.jpg": 5}, "tried": {"tonight": 12.5},
-                "showing": "My pictures: sample-1.jpg", "woke": "2026-11-27T07:00:00+01:00"}
+                "shown_at": {"My pictures:sample-1.jpg": 5}, "showing": "My pictures: sample-1.jpg"}
         raw = {"uploaded": good["uploaded"] + ["junk", {"key": 5}], "recent": good["recent"] + [7, None],
                "bad": ["My pictures:sample-3.jpg", 1], "never": good["never"] + [{}], "unfit": "abc",
                "history": good["history"] + [{"nokey": 1}, 3, {"key": "x", "label": 2, "at": 1}],
                "shown_at": dict(good["shown_at"], **{"My pictures:sample-2.jpg": "yesterday"}),
-               "changed": "now", "made": [], "tried": dict(good["tried"], morning="x"),
-               "next": "x", "before": 3, "woke_at": "x", "slept": [],
-               "showing": good["showing"], "woke": good["woke"]}
+               "changed": "now", "made": [], "tried": {"morning": "x"},
+               "next": "x", "before": 3, "woke_at": "x", "slept": [], "showing": good["showing"]}
         self.write(raw)
         rot = self.rotation()
         for k, v in good.items():
             self.assertEqual(rot.state[k], v, k)
         self.assertEqual(rot.state["bad"], ["My pictures:sample-3.jpg"])
-        self.assertEqual((rot.state["unfit"], rot.state["changed"], rot.state["made"]), ([], 0, {}))
-        for k in ("next", "before", "woke_at", "slept"):
+        self.assertEqual((rot.state["unfit"], rot.state["changed"]), ([], 0))
+        for k in ("next", "before", "made", "tried", "woke_at", "slept"):
             self.assertNotIn(k, rot.state.d)
         await self.starts()
 

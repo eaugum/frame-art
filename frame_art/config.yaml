@@ -34,12 +34,6 @@ options:
   api_key: ""
   # The morning picture's weather (met.no in Home Assistant); empty: no weather
   weather_entity: weather.forecast_home
-  # Who's home: a zone (someone in it), a person, device_tracker, group, binary_sensor or input_boolean; with "Only
-  # when someone is home" on, Follow the music and turning the TV on wait for it. Empty: always home
-  home_entity: zone.home
-  # Everyone's asleep: an entity that's "on" then (binary_sensor, input_boolean...). The TV goes off from Art Mode,
-  # and the schedule doesn't turn it on until it's off again. Empty: not used
-  sleep_entity: ""
   # Calendars whose events today are in the morning picture, and a Nord Pool or Tibber sensor for the electricity price
   calendars: []
   price_entity: ""
@@ -256,8 +250,6 @@ schema:
   language: list(auto|en|nb)?
   api_key: password?
   weather_entity: match(^(weather\..+)?$)?
-  home_entity: match(^((zone|person|device_tracker|group|binary_sensor|input_boolean)\..+)?$)?
-  sleep_entity: match(^((binary_sensor|input_boolean|switch|group)\..+)?$)?
   calendars:
     - match(^calendar\..+$)
   price_entity: match(^(sensor\..+)?$)?

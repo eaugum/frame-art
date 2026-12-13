@@ -2,14 +2,8 @@
 uploads removed. It remembers in state.json what it uploaded (only those are ever deleted), what it showed lately
 and when, so a restart of the Pi or the TV picks up where it was.
 
-Two pictures we make have a time of their own (AUG-1447): Morgenbildet, with the date and the weather, and tonight's
-show from Stasera as a poster. Each has a window for every day of the week (morning_days, tonight_days); within it, it
-stands on the wall instead of the rotation. Outside it, it's skipped that day.
-
-guard() keeps Art Mode on while someone is home, except at night: sleep_entity when there is one, else from when
-tonight's window ends until the morning window starts. The TV comes on when the night is over, when a window starts and
-when someone comes home; it goes off when the night starts, after night_timer_minutes of Art Mode turned on at night,
-and when nobody is home.
+Two pictures we make (AUG-1447): Morgenbildet, with the date and the weather, and tonight's show from Stasera as a
+poster. Home Assistant asks for them and decides when the TV is on, off and in Art Mode; Frame Art has no schedule.
 
 The rotation draws from the sources that are ticked on the add-on's page (sources_off are the others); they're grouped
 in categories only to be found. The morning picture, tonight's show or a picture chosen on the add-on's page (a fixed
@@ -53,7 +47,6 @@ PICK_TRIES = 12  # pictures tried for one change before giving up until the next
 RECENT = 200  # not the same picture again within this many changes (or the whole pool, if it's smaller)
 RETRY_MINUTES = 5  # TV off or away
 PICK_QUIET = 5  # seconds after the TV or Art Mode comes on when the picture the TV names is not a choice in its menu
-MADE_RETRY_MINUTES = 15  # Stasera didn't answer
 MADE_UNSEEN_MINUTES = 10  # the TV off this soon after Morgenbildet or tonight's show: it stays until it's seen
 MADE = ("morning", "tonight")
 HOLDS = MADE + ("fixed",)  # what can hold the wall: a picture we make, or one chosen (state["hold"])
@@ -74,18 +67,14 @@ OWN = ("saver", "music")  # pictures of the moment: not in "Recently shown", and
 MUSIC_LOOK = 4  # seconds between looks at Home Assistant's player
 MUSIC_GRACE = 3 * 60  # paused or stopped this long, and the music has stopped
 TV_ON_WAIT = 30  # seconds from Home Assistant turning the TV on until Art Mode answers
-WOKE_MINUTES = 10  # this soon after the schedule turned the TV on, its picture may put it in Art Mode
-GUARD_LOOK = 20  # seconds between the schedule's looks at the TV and Home Assistant
-EARLY_HOURS = 2  # the TV turned on by hand this soon before the morning window: the night is over
-ON_TRIES = 3  # a window's tries to turn the TV on when it doesn't come on (off the network); then not that day
+WOKE_MINUTES = 10  # this soon after Frame Art turned the TV on, a held picture may put it in Art Mode
 TIMER_LOOK = 6 * 3600  # the TV's own Art Mode timer is looked at again this often while it's in Art Mode
-DEFAULT_UNTIL = {"morning": "10:00", "tonight": "23:00"}  # a window's end before the days were set
 WAKE_WAIT = 90  # seconds the page's "Turn the TV on" waits for the TV to say it's on
 POWER_LOOK = 20  # seconds between asking the TV whether it's on, for the event log (AUG-1523)
 # When the first try leaves the TV on: the other ways tried at once, in order, as (what, seconds held, Art Mode off
 # first). Since firmware 1722 (December 2026) holding power in Art Mode fails, so the first try leaves Art Mode
 # before holding power, and the last way here is skipped then (AUG-1920).
-OFF_SETTLE = 90  # seconds after turning the TV off before the schedule turns it off again
+OFF_SETTLE = 90  # seconds after turning the TV off before it's turned off again
 OFF_LOOK = 3  # seconds between asking whether the TV has gone off, ten times
 OFF_WAYS = (("held 3 s again, on a new connection", 3, False), ("held 5 s", 5, False),
             ("Art Mode off first, then held 3 s", 3, True))
@@ -100,6 +89,10 @@ TV_PARTS = {"device": 16 * 1024, "apps": 64 * 1024, "volume": 1024, "ha": 64 * 1
 SMARTTHINGS_SECONDS = 3600  # the TV's entities in Home Assistant are looked up again this often
 SEEN = {"power_on": "the TV came on", "power_off": "the TV went off", "art_mode_on": "Art Mode on",
         "art_mode_off": "Art Mode off"}
+
+
+class Nothing(Exception):
+    """Nothing to make (nothing in Stasera tonight): not a failure, the picture on the wall stays."""
 
 
 def _kept(keys):
@@ -118,57 +111,21 @@ def _bool(v):
     return v if isinstance(v, bool) else None
 
 
-def _hhmm(v):
-    return datetime.time.fromisoformat(v).strftime("%H:%M")
-
-
-def _days(v):
-    """A week, Monday first: seven {on, from, until}, each window within a day."""
-    if not isinstance(v, list) or len(v) != 7:
-        return None
-    out = []
-    for d in v:
-        if not isinstance(d, dict) or not isinstance(d.get("on"), bool):
-            return None
-        start, end = _hhmm(d["from"]), _hhmm(d["until"])
-        if start >= end:
-            return None
-        out.append({"on": d["on"], "from": start, "until": end})
-    return out
-
-
 # What the add-on's page can change: name -> (default, check)
 SETTINGS = {
     "interval_minutes": (60, lambda v: int(v) if 5 <= int(v) <= 1440 else None),
     "keep": (3, lambda v: int(v) if 1 <= int(v) <= 20 else None),  # our own pictures left on the TV
-    "morning": (True, _bool),
-    "morning_time": ("07:00", _hhmm),  # before the days: now the start of every day's window
-    "tonight": (True, _bool),
-    "tonight_time": ("18:00", _hhmm),
-    # The week: when each picture has its window, day by day; outside it, it's skipped that day
-    "morning_days": (None, _days),
-    "tonight_days": (None, _days),
-    "art_timer_minutes": (120, lambda v: int(v) if 0 <= int(v) <= 1440 else None),  # before 0.38.0; not used
-    "night_timer_minutes": (30, lambda v: int(v) if 0 <= int(v) <= 1440 else None),  # Art Mode turned on at night; 0: never
-    "away_off": (True, _bool),  # the TV off when nobody's home (home_entity), whatever it shows
-    "tv_timer_off": (True, _bool),  # the TV's own Art Mode timer off, so the schedule decides
+    "tv_timer_off": (True, _bool),  # the TV's own Art Mode timer and light sensor off, so they don't turn it off
     "mode": ("shuffle", lambda v: v if v in MODES else None),
     "category": ("", lambda v: str(v).strip()),
     "categories_off": ([], lambda v: [str(c) for c in v] if isinstance(v, list) else None),  # before sources_off
     "sources_off": ([], lambda v: [str(c) for c in v] if isinstance(v, list) else None),
-    # Kept for the screensaver (AUG-1494) and Follow the music (AUG-1495); the page shows them already
-    # The TV turned on (Wake-on-LAN through Home Assistant) before Morgenbildet and tonight's show, when it's off
-    "morning_tv_on": (True, _bool),
-    "tonight_tv_on": (True, _bool),
     "screensaver": (True, _bool),  # off: Frame TV doesn't start its screensaver (it reads this from /status)
     "screensaver_stasera": (True, _bool),
     "music": (False, _bool),
-    # Only when someone is home (home_entity in the options): Follow the music and turning the TV on. The name is
-    # from when it was only the music; it's kept for switch.frame_art_music_home_only
-    "music_home_only": (True, _bool),
     # Not the same picture again within this many days (0: only not among the last RECENT changes)
     "repeat_days": (0, lambda v: int(v) if 0 <= int(v) <= REPEAT_DAYS_MAX else None),
-    "paused": (False, _bool),  # the rotation stands still; the schedule, the music and "New picture" still work
+    "paused": (False, _bool),  # the rotation stands still; a held picture, the music and "New picture" still work
     # What Morgenbildet shows, each part on its own
     "morning_weather": (True, _bool),
     "morning_calendar": (True, _bool),
@@ -176,7 +133,6 @@ SETTINGS = {
     "morning_names": (True, _bool),
     "morning_stasera": (True, _bool),
 }
-SCHEDULE = ("interval_minutes", "morning", "morning_time", "morning_days", "tonight", "tonight_time", "tonight_days")
 
 
 def _write(path, data):
@@ -229,6 +185,7 @@ def _only(ok):
 # state.json's fields: name -> (default, check). The check gives the value made sound, or None when it's of the wrong
 # type; then the field gets its default, or with none it's left out. Items of the wrong type are left out. So a damaged
 # file loses only what's damaged, and the add-on starts (AUG-1778)
+OLD_STATE = ("made", "tried", "woke", "woke_at", "slept")  # the schedule's, which is gone: dropped when read
 STATE = {
     "uploaded": ([], _items(_fields(content_id=_str, key=_str))),
     "recent": ([], _items(_str)),
@@ -237,8 +194,6 @@ STATE = {
     "unfit": ([], _items(_str)),
     "pools": ({}, _only(lambda v: isinstance(v, dict))),  # each pool is made sound by Rotation
     "changed": (0, _only(_num)),
-    "made": ({}, _only(lambda v: isinstance(v, dict))),
-    "tried": ({}, lambda v: {k: x for k, x in v.items() if _num(x)} if isinstance(v, dict) else None),
     "history": ([], _items(_fields(key=_str, label=_str, at=_num))),
     # Without a default: left out when wrong (shown_at is made again from history)
     "shown_at": (None, lambda v: {k: x for k, x in v.items() if _num(x)} if isinstance(v, dict) else None),
@@ -247,8 +202,6 @@ STATE = {
     "unseen": (None, _only(_str)),
     "hold": (None, _only(_fields(kind=lambda x: x in HOLDS, shown=lambda x: isinstance(x, bool),
                                  key=lambda x: x is None or _str(x), label=lambda x: x is None or _str(x)))),
-    "woke_at": (None, _only(_num)),
-    "slept": (None, _only(_num)),
     # The TV Frame Art knows (AUG-1779); damaged: as if none, and the next TV that answers is remembered
     "tv": (None, _only(_fields(id=_str, at=_num, model=lambda x: x is None or _str(x)))),
 }
@@ -349,6 +302,8 @@ class State:
         if not isinstance(self.d, dict):
             log.warning("state.json isn't an object; starting afresh")
             self.d = {}
+        for k in OLD_STATE:
+            self.d.pop(k, None)
         for k, (default, check) in STATE.items():
             v = check(self.d[k]) if k in self.d else None
             if v is not None:
@@ -422,12 +377,9 @@ class Rotation:
         self.made_waiting = None  # the morning picture or tonight's show that waits for the TV, once in the log
         self.counts_from = 0  # the TV or Art Mode just came on: the interval counts from then, not from the change
         self.art_known = False  # Art Mode has been heard since the start: the first look isn't Art Mode coming on
-        # The schedule
-        self.art_since = None  # when Art Mode came on, for night_timer_minutes
-        self.woke_at = 0  # when the schedule turned the TV on: its picture may put it in Art Mode
-        self.was_home, self.was_asleep, self.was_night = None, None, None  # as last looked at
+        self.art_since = None  # when Art Mode came on
+        self.woke_at = 0  # when Frame Art turned the TV on: a held picture may put it in Art Mode
         self.on_since = None  # when the TV was seen coming on; None: on since before we looked
-        self.on_retry_at, self.on_tries = 0, {}  # the TV didn't come on: tried again after this; tries per window
         # Wake-on-LAN didn't wake it: off the network (switched off completely), until it's seen on again. A TV that
         # only doesn't answer is in standby, which is normal
         self.gone_at = None
@@ -455,12 +407,13 @@ class Rotation:
             off = [s.name for s in self.sources if s.category in cats]
         self._keep({"sources_off": off, "mode": "shuffle"})
 
-    # MARK: - Settings: the schedule and the mode
+    # MARK: - Settings
 
     def _saved(self):
+        """settings.json; old keys (the schedule's, a fixed picture's) are left out."""
         try:
             with open(self.settings_path) as f:
-                return {k: v for k, v in json.load(f).items() if k in SETTINGS or k == "fixed"}
+                return {k: v for k, v in json.load(f).items() if k in SETTINGS}
         except (OSError, ValueError):
             return {}
 
@@ -473,12 +426,7 @@ class Rotation:
         self.cfg.update(changes)
 
     def settings(self):
-        out = {k: self.cfg.get(k, default) for k, (default, _) in SETTINGS.items()}
-        out.update(morning_days=self.days("morning"), tonight_days=self.days("tonight"))
-        return out
-
-    def schedule(self):
-        return {k: v for k, v in self.settings().items() if k in SCHEDULE}
+        return {k: self.cfg.get(k, default) for k, (default, _) in SETTINGS.items()}
 
     def set_settings(self, changes):
         """Checks and keeps what the add-on's page changed; raises ValueError on a bad value. A new mode or category
@@ -502,10 +450,6 @@ class Rotation:
             clean.update(mode="shuffle", category=c, sources_off=[s.name for s in self.sources if s.category != c])
         if "sources_off" in clean:  # a source renamed or gone in the options is forgotten
             clean["sources_off"] = [n for n in dict.fromkeys(clean["sources_off"]) if n in self.by_name]
-        for kind in MADE:  # a start time from an older caller moves every day's window that it fits
-            if kind + "_time" in clean and kind + "_days" not in clean and self.cfg.get(kind + "_days"):
-                clean[kind + "_days"] = [dict(d, **{"from": clean[kind + "_time"]})
-                                         if clean[kind + "_time"] < d["until"] else d for d in self.days(kind)]
         if ("mode" in clean or "sources_off" in clean) and (self.holding() or {}).get("kind") == "fixed":
             self.release("a new mode or new sources")
         resumed = clean.get("paused") is False and self.cfg.get("paused")
@@ -516,9 +460,6 @@ class Rotation:
             self.counts_from = time.time()
         log.info("settings: %s", ", ".join("%s=%s" % kv for kv in sorted(clean.items())))
         return self.settings()
-
-    # Kept for the API's /schedule
-    set_schedule = set_settings
 
     def fix_showing(self):
         """What's on the wall now becomes the fixed picture (from Home Assistant's mode select)."""
@@ -552,7 +493,7 @@ class Rotation:
         self.state.save()
         self.wake.set()
 
-    def _end_hold(self, why):
+    def _end_hold(self, why, event=True):
         """The hold ends; the picture on the wall stays until the next change. False when nothing was held."""
         hold = self.state.d.pop("hold", None)
         if not hold:
@@ -561,14 +502,15 @@ class Rotation:
         self.state.save()
         what = hold["label"] or hold["kind"]
         log.info("no longer holding %s: %s", what, why)
-        events.add(hold["kind"] if hold["kind"] in EVENT_SOURCES else "rotation", "released",
-                   "no longer holding %s" % what, why=why)
+        if event:
+            events.add(hold["kind"] if hold["kind"] in EVENT_SOURCES else "rotation", "released",
+                       "no longer holding %s" % what, why=why)
         return True
 
-    def _end_held(self, kind, why):
+    def _end_held(self, kind, why, event=True):
         """kind can't be made (from a thread: the timer isn't woken, the hold only ends)."""
         if (self.holding() or {}).get("kind") == kind:
-            self._end_hold(why)
+            self._end_hold(why, event)
 
     def wanted(self):
         """What should be on the wall now: the first of these that has something to say (AUG-1490).
@@ -690,112 +632,11 @@ class Rotation:
     def now(self):
         return datetime.datetime.now(self.zone)
 
-    def _clock(self, name):
-        try:
-            return datetime.time.fromisoformat(self.cfg.get(name) or SETTINGS[name][0])
-        except ValueError:
-            return datetime.time.fromisoformat(SETTINGS[name][0])
-
-    def days(self, kind):
-        """The week for morning or tonight; before it was set, every day from <kind>_time to DEFAULT_UNTIL."""
-        if self.cfg.get(kind + "_days"):
-            return self.cfg[kind + "_days"]
-        start = self._clock(kind + "_time").strftime("%H:%M")
-        end = DEFAULT_UNTIL[kind] if DEFAULT_UNTIL[kind] > start else "23:59"
-        return [{"on": True, "from": start, "until": end} for _ in range(7)]
-
-    def _times(self, kind, day):
-        """(start, end) of kind's window on that date as the week has it, also when it's off: the night is between."""
-        d = self.days(kind)[day.weekday()]
-        at = lambda hhmm: datetime.datetime.combine(day, datetime.time.fromisoformat(hhmm), tzinfo=self.zone)
-        return at(d["from"]), at(d["until"])
-
-    def _window(self, kind, day):
-        """(start, end) of kind's window on that date, or None: switched off, or not that day."""
-        if not self.cfg.get(kind, True) or (kind == "tonight" and self.stasera.state() != "linked"):
-            return None
-        if not self.days(kind)[day.weekday()]["on"]:
-            return None
-        return self._times(kind, day)
-
-    def _has_sleep(self):
-        return bool((self.cfg.get("sleep_entity") or "").strip())
-
-    def night_span(self):
-        """(start, end) of the schedule's night we're in, or None: from when tonight's window ends until the morning
-        window starts, by the week's times (also on a day the picture is off)."""
-        now = self.now()
-        for day in (now.date() - datetime.timedelta(days=1), now.date()):
-            start = self._times("tonight", day)[1]
-            end = self._times("morning", day + datetime.timedelta(days=1))[0]
-            if start <= now < end:
-                return start, end
-        return None
-
-    def night(self, asleep):
-        """Whether it's night: sleep_entity on, when there is one (None when it doesn't answer); else the schedule's
-        night, unless the TV was turned on by hand within EARLY_HOURS of its end."""
-        if self._has_sleep():
-            return asleep
-        span = self.night_span()
-        return bool(span) and self.state.d.get("woke") != span[1].isoformat()
-
-    def _night_began(self):
-        """When this night began: when everyone fell asleep, or when tonight's window ended."""
-        if self._has_sleep():
-            return self.state.d.get("slept", 0)
-        span = self.night_span()
-        return span[0].timestamp() if span else 0
-
-    def _morning_from(self, w):
-        """When the morning picture starts: its window's start, or earlier when the night ended early (woke_at)."""
-        woke = self.state.d.get("woke_at")
-        at = datetime.datetime.fromtimestamp(woke, self.zone) if woke else None
-        return at if at and w[0] - datetime.timedelta(hours=EARLY_HOURS) <= at < w[0] else w[0]
-
-    def window_now(self):
-        """(kind, start, end) of the picture whose time it is, or None: the morning window (from when the night ended,
-        when that was early), tonight's window, and with sleep_entity tonight's show after it until everyone's asleep
-        (end None then)."""
-        now = self.now()
-        w = self._window("morning", now.date())
-        if w and self._morning_from(w) <= now < w[1]:
-            return "morning", self._morning_from(w), w[1]
-        w = self._window("tonight", now.date())
-        if w and w[0] <= now < w[1]:
-            return ("tonight",) + w
-        if self._has_sleep() and self.was_asleep is False:
-            for day in (now.date(), now.date() - datetime.timedelta(days=1)):
-                w = self._window("tonight", day)
-                morning = self._times("morning", day + datetime.timedelta(days=1))[0]
-                if w and w[1] <= now < morning and self.state["made"].get("tonight") == day.isoformat() and \
-                        self.state.d.get("slept", 0) < w[0].timestamp():
-                    return "tonight", w[0], None
-        return None
-
-    def held(self):
-        """The picture whose time it is has been on the wall: it stands, instead of the rotation, until its time is
-        over. Not when there was nothing tonight."""
-        w = self.window_now()
-        if not w:
-            return False
-        day = w[1].date().isoformat()
-        return self.state["made"].get(w[0]) == day and self.state["made"].get(w[0] + "_none") != day
-
-    def due(self):
-        """'tonight' or 'morning' when it's its time and it hasn't been on the wall yet, else None."""
-        w = self.window_now()
-        if not w or self.state["made"].get(w[0]) == w[1].date().isoformat():
-            return None
-        if time.time() - self.state["tried"].get(w[0], 0) < MADE_RETRY_MINUTES * 60:
-            return None
-        return w[0]
-
     @limits.in_job
     def make(self, kind):
-        """(jpeg, label, key) for Morgenbildet or tonight's poster, or None (and it's tried again later)."""
+        """(jpeg, label, key) for Morgenbildet or tonight's poster, or None (a held one is tried again by the timer).
+        Raises Nothing when there's nothing in Stasera tonight."""
         now = self.now()
-        today = now.date().isoformat()
         try:
             if kind == "morning":
                 w = self.weather(now) if self.cfg.get("morning_weather", True) else None
@@ -803,26 +644,24 @@ class Rotation:
             else:
                 items = [i for i in self.stasera.tonight() if i.get("textlessBackdropPath") or i.get("backdropPath")]
                 if not items:
-                    log.info("nothing in Stasera tonight")
-                    events.add(kind, "nothing", "nothing in Stasera tonight")
-                    self.state["made"][kind] = self.state["made"][kind + "_none"] = today  # not again today
-                    self._end_held(kind, "nothing in Stasera tonight")
-                    self.state.save()
-                    return None
+                    log.info("nothing in Stasera tonight: the rotation goes on")
+                    events.add(kind, "nothing", "nothing in Stasera tonight: the rotation goes on")
+                    self._end_held(kind, "nothing in Stasera tonight", event=False)
+                    raise Nothing("nothing in Stasera tonight")
                 img, label = made.poster(items[0], self.stasera), "Tonight: %s" % (items[0].get("title") or "?")
         except Unlinked:
             log.info("Stasera isn't linked: link it on the add-on's page")
             events.add(kind, "unlinked", "Stasera isn't linked")
             self._end_held(kind, "Stasera isn't linked")
             return None
+        except Nothing:
+            raise
         except Exception as e:
             log.warning("couldn't make %s (%s: %s)", kind, type(e).__name__, e)
-            events.add(kind, "failed", "couldn't make it (%s: %s); trying again in %d min" % (
-                type(e).__name__, e, MADE_RETRY_MINUTES))
-            self.state["tried"][kind] = time.time()
-            self.state.save()
+            events.add(kind, "failed", "couldn't make it (%s: %s)%s" % (type(e).__name__, e, (
+                "; trying again in %d min" % RETRY_MINUTES) if (self.holding() or {}).get("kind") == kind else ""))
             return None
-        return image.to_jpeg(img), label, "%s:%s" % (kind, today)
+        return image.to_jpeg(img), label, "%s:%s" % (kind, now.date().isoformat())
 
     def weather(self, now):
         """Today's weather for Morgenbildet, from weather_entity in Home Assistant; None without one, or when it
@@ -992,7 +831,10 @@ class Rotation:
         return await self.change(join=True) if key == showing else True
 
     async def _change(self, force, what=None):
-        got = await threads.run_in(threads.FETCHERS, limits.within, CHANGE_SECONDS, self.prepared, what)
+        try:
+            got = await threads.run_in(threads.FETCHERS, limits.within, CHANGE_SECONDS, self.prepared, what)
+        except Nothing:
+            return True  # nothing to do: make() said so in the event log
         if not got:
             log.warning("nothing to show: %s", "couldn't make %s" % what if what else self.nothing)
             events.add(what if what in EVENT_SOURCES else "rotation", "nothing", "nothing to show: %s" % (
@@ -1276,8 +1118,6 @@ class Rotation:
             self.gone_at = None
         if name == "power" and on and was is False:
             self.on_since = time.time()
-            if not cause:
-                self._on_by_hand()
         if on is False and was is not None:
             self._went_away("the TV went off" if name == "power" else "Art Mode went off")
             if name == "power":
@@ -1287,21 +1127,6 @@ class Rotation:
         if name == "power" and on and self.art_while_off is not None:
             art, self.art_while_off = self.art_while_off, None
             self._seen("art_mode", art)
-
-    def _on_by_hand(self):
-        """The TV turned on by hand within EARLY_HOURS of the end of the schedule's night: the night is over, and the
-        morning picture comes now."""
-        if self._has_sleep():
-            return
-        span = self.night_span()
-        if not span or self.now() < span[1] - datetime.timedelta(hours=EARLY_HOURS):
-            return
-        self.state["woke"], self.state["woke_at"] = span[1].isoformat(), time.time()
-        self.state.save()
-        log.info("the TV was turned on before %s: the night is over", span[1].strftime("%H:%M"))
-        events.add("tv", "night_over", "the night is over: the TV was turned on before %s" % span[1].strftime(
-            "%H:%M"), why="the TV was turned on by hand")
-        self.wake.set()
 
     def _count_from_now(self, why):
         """The picture on the wall gets a whole interval from now, rather than changing the moment it's seen. Not
@@ -1386,7 +1211,7 @@ class Rotation:
 
     async def watch_power(self):
         """Asks the TV whether it's on every POWER_LOOK seconds; "off" only after two looks, since a busy TV can miss
-        one."""
+        one. In Art Mode it keeps the TV's own timer off (_tv_timer)."""
         host = self.cfg.get("tv_host")
         if not host:
             return
@@ -1404,6 +1229,11 @@ class Rotation:
                         self.seen["art_mode"] = None  # known again when the art channel answers
             except Exception as e:  # a save that fails doesn't end the watching until a restart (AUG-1778)
                 log.warning("watching the TV's power: %s: %s", type(e).__name__, e)
+            if self.seen["art_mode"] and time.time() >= self.timer_at:
+                try:
+                    await self._tv_timer()
+                except Exception as e:
+                    log.info("the TV's own Art Mode timer: %s: %s", type(e).__name__, e)
             await asyncio.sleep(POWER_LOOK)
 
     async def _art_event(self, event, data):
@@ -1483,12 +1313,6 @@ class Rotation:
         return bool(self.cfg.get("music") and self.music and time.time() - self.music_at < MUSIC_GRACE)
 
     def _listen(self):
-        if self.cfg.get("music_home_only", True):
-            home = self.ha.home(self.home_entity())
-            if home is None:  # not known: music already followed goes on by the player, none starts
-                return self.ha.playing(time.time()) if self.playing() else None
-            if not home:
-                return None
         return self.ha.playing(time.time())
 
     async def follow(self):
@@ -1530,11 +1354,13 @@ class Rotation:
         wasn't it (it's made then). Raises when the TV doesn't answer, and it's tried again."""
         self.state.d.pop("music_shown", None)
         b = self.state.d.get("before")
+        if b and not os.path.exists(self.before_path):
+            b = None
         hold = self.holding()
         if want in MADE and not (b and b["key"] == hold["key"]):
-            hold.update(key=None, shown=False)  # not what the music came in front of: made and put up now
+            hold.update(key=None, shown=False)  # not what the music came in front of, or it's gone: made again now
             b = None
-        if not b or not os.path.exists(self.before_path):
+        if not b:
             self.state.d.pop("before", None)
             self.state.save()
             return
@@ -1544,9 +1370,6 @@ class Rotation:
             await self._put(jpeg, b["label"], b["key"], force=False)
         log.info("the music stopped: back to %s", b["label"])
         events.add("music", "back", "back to %s" % b["label"])
-
-    def home_entity(self):
-        return self.cfg.get("home_entity", "zone.home")  # saved options from before 0.21.0 lack it
 
     async def tv_off(self):
         """Whether the TV is off, asked of the TV itself. None while Home Assistant, which turns it on, doesn't
@@ -1605,152 +1428,7 @@ class Rotation:
         await asyncio.sleep(TV_ON_WAIT)
         return True
 
-    # MARK: - The schedule: the TV on and off
-
-    async def guard(self):
-        """The schedule's own work, every GUARD_LOOK seconds: Art Mode while someone is home, except at night. The TV
-        on when the night is over, when a window starts and when someone comes home (also at night); off when the
-        night starts, after night_timer_minutes of Art Mode turned on at night, and when nobody is home; and the TV's
-        own Art Mode timer off. At night it only turns the TV off from Art Mode: something that plays is left alone."""
-        if not self.cfg.get("tv_host"):
-            return
-        threads.schedule()
-        while True:
-            try:
-                await self._guard()
-            except Exception as e:
-                log.warning("the schedule: %s: %s", type(e).__name__, e)
-            await asyncio.sleep(GUARD_LOOK)
-
-    async def _guard(self):
-        home = await threads.run(self._is_home)
-        asleep = await threads.run(self._is_asleep)
-        if asleep is not None and asleep != self.was_asleep and self.was_asleep is not None:
-            self.state["slept" if asleep else "woke_at"] = time.time()
-            self.state.save()
-        if asleep is not None:
-            self.was_asleep = asleep
-        night = self.night(asleep)
-        arrived = self.was_home is False and home is True
-        night_over = self.was_night is True and night is False
-        if home is not None:
-            self.was_home = home
-        if night is not None:
-            if night != self.was_night and self.was_night is not None:
-                log.info("the night %s", "starts" if night else "is over")
-                events.add("tv", "night" if night else "day", "the night starts" if night else "the night is over",
-                           why=self.cfg.get("sleep_entity") or "the schedule")
-            self.was_night = night
-        w = self.window_now()
-        kind = w[0] if w else None
-
-        if self.seen["power"]:
-            why, anything = None, False
-            if home is False and self.cfg.get("away_off", True):
-                why, anything = "nobody home (%s)" % self.home_entity(), True
-            elif night and self.seen["art_mode"]:
-                why = self._night_off()
-            if why and time.time() >= self.off_retry_at:
-                await self.turn_off(why, anything)
-                return
-            if self.seen["art_mode"] and time.time() >= self.timer_at:
-                await self._tv_timer()
-
-        if home is not True or time.time() < self.on_retry_at:
-            return
-        why = None
-        if arrived:
-            why = "someone came home"
-        elif night is not False:
-            return
-        elif kind and self.cfg.get(kind + "_tv_on", True) and \
-                self.state["made"].get("on_" + kind) != w[1].date().isoformat():
-            name = "the morning picture" if kind == "morning" else "tonight's show"
-            why = "%s, %s–%s" % (name, w[1].strftime("%H:%M"), w[2].strftime("%H:%M") if w[2] else "")
-        elif night_over and self.cfg.get("morning_tv_on", True):
-            why = "the night is over"
-        if why:
-            with events.because(why):
-                await self._wake_for(kind, w[1].date().isoformat() if w else self.now().date().isoformat())
-
-    def _night_off(self):
-        """Why the TV goes off from Art Mode at night, or None: it's been on since before the night began, or Art
-        Mode turned on at night has had night_timer_minutes."""
-        if self.on_since is None or self.on_since < self._night_began():
-            return "the night has begun"
-        minutes = int(self.cfg.get("night_timer_minutes", SETTINGS["night_timer_minutes"][0]))
-        since = self.art_since or self.on_since
-        if minutes and time.time() - since >= minutes * 60:
-            return "Art Mode has been on for %d min at night" % minutes
-        return None
-
-    def _is_home(self):
-        """Someone home, from home_entity (always without one); None when Home Assistant doesn't answer or the entity
-        is unknown or unavailable."""
-        if not self.ha.ready():
-            return None
-        try:
-            return self.ha.home(self.home_entity())
-        except Exception:
-            return None
-
-    def _is_asleep(self):
-        """sleep_entity is on; False without one, None when Home Assistant doesn't answer or the entity is unknown or
-        unavailable."""
-        entity = (self.cfg.get("sleep_entity") or "").strip()
-        if not entity:
-            return False
-        if not self.ha.ready():
-            return None
-        try:
-            state = self.ha.state(entity)["state"]
-            return None if state in music.NOT_KNOWN else state == "on"
-        except Exception:
-            return None
-
-    async def _wake_for(self, kind, today):
-        """The TV on, when it's off: then kind's picture (the timer shows it), or Art Mode with what's on the wall.
-        kind None: someone came home, or the night is over, outside the windows."""
-        done = "on_" + kind if kind else None
-        off = await self.tv_off()
-        if off is None:
-            return
-        if not off:  # on already: whatever it shows stays, and the window doesn't turn it on later
-            if done:
-                self.state["made"][done] = today
-                self.state.save()
-            return
-        if not await self.turn_on():
-            self.on_retry_at = time.time() + RETRY_MINUTES * 60
-            return
-        on = False
-        for _ in range(10):
-            on = await threads.run(tvmod.powered_on, self.cfg["tv_host"], 4)
-            if on:
-                break
-            await asyncio.sleep(3)
-        if not on:
-            tries = self.on_tries[(kind, today)] = self.on_tries.get((kind, today), 0) + 1
-            last = tries >= ON_TRIES
-            self.gone_at = time.time()
-            log.info("the TV didn't come on (%d of %d)", tries, ON_TRIES)
-            events.add("tv", "turn_on_failed", "the TV didn't come on: it's off the network; %s" % (
-                "not trying again now" if last else "trying again in %d min" % RETRY_MINUTES))
-            if last and done:
-                self.state["made"][done] = today
-                self.state.save()
-            self.on_retry_at = time.time() + RETRY_MINUTES * (6 if last else 1) * 60
-            return
-        if done:
-            self.state["made"][done] = today
-            self.state.save()
-        self.woke_at, self.retry_at = time.time(), 0
-        if not self.due():  # nothing new to show: Art Mode with what it has
-            try:
-                await self.art_mode()
-            except Exception as e:
-                log.info("no Art Mode after turning the TV on (%s: %s)", type(e).__name__, e)
-        self.wake.set()  # the timer shows the picture now
+    # MARK: - The TV off, its own timer, and on from the page
 
     async def turn_off(self, why, anything=False):
         """The TV off: from Art Mode only, unless anything (nobody's home)."""
@@ -1812,7 +1490,7 @@ class Rotation:
         return False
 
     def _went_off(self):
-        """Turned off: the power look needs two looks (up to 40 s) to see it, and meanwhile the schedule would hold
+        """Turned off: the power look needs two looks (up to 40 s) to see it, and meanwhile another turn_off would hold
         power again, on a TV going to standby."""
         self.off_retry_at = time.time() + OFF_SETTLE
 
@@ -1825,16 +1503,15 @@ class Rotation:
         return False
 
     async def power_off(self):
-        """The TV off from the page or Home Assistant, whatever it shows; the schedule turns it on again only when
-        someone comes home, a window starts or the night is over."""
+        """The TV off from the page or Home Assistant, whatever it shows."""
         if not await threads.run(tvmod.powered_on, self.cfg["tv_host"], 4):
             return True
         return await self.turn_off(events.why() or "asked to", anything=True)
 
     async def _tv_timer(self):
-        """The TV's own Art Mode timer ("Sleep After") and its light sensor off, with tv_timer_off, so the schedule
+        """The TV's own Art Mode timer ("Sleep After") and its light sensor off, with tv_timer_off, so Home Assistant
         decides; read either way for the page. The light sensor puts the TV in standby within a minute in a dark room,
-        such as when the morning picture turns it on at 06:00 in winter."""
+        such as when it's turned on for the morning picture at 06:00 in winter. From the power look, in Art Mode."""
         self.timer_at = time.time() + 600  # until it answers
         off = self.cfg.get("tv_timer_off", True)
         async with self.lock:
@@ -1843,8 +1520,8 @@ class Rotation:
                 if off and value != "off" and "off" in valid:
                     await tv.set_motion_timer("off")
                     log.info("the TV's own Art Mode timer was %s; turned it off", value)
-                    events.add("tv", "tv_timer_off", "the TV's own Art Mode timer was %s min: turned it off, so the "
-                               "schedule decides" % value, why="")
+                    events.add("tv", "tv_timer_off", "the TV's own Art Mode timer was %s min: turned it off, so Home "
+                               "Assistant decides" % value, why="")
                     value = "off"
                 self.tv_timer = value
                 try:
@@ -1856,7 +1533,7 @@ class Rotation:
                     await tv.set_light_sensor("off")
                     log.info("the TV's light sensor was on; turned it off")
                     events.add("tv", "tv_sensor_off", "the TV's light sensor was on (standby in a dark room): turned "
-                               "it off, so the schedule decides", why="")
+                               "it off, so Home Assistant decides", why="")
                     sensor = "off"
                 self.tv_sensor = sensor
                 try:  # all of them, for the TV tab and Home Assistant: changed in the TV's menu, they're seen here
@@ -2178,14 +1855,13 @@ class Rotation:
                 "next": int(self.change_at()) if self.state["changed"] and rotating else None,
                 "interval_minutes": interval / 60, "sources": [s.name for s in self.sources],
                 "source_categories": {s.name: s.category for s in self.sources},
-                "pools": pools, "left_out": left_out, "schedule": self.schedule(), "settings": self.settings(),
+                "pools": pools, "left_out": left_out, "settings": self.settings(),
                 "mode": "fixed" if hold and hold["kind"] == "fixed" else "shuffle", "category": self._one_category(),
                 "reading": bool(self.reading),
                 "categories": categories, "hold": hold, "wanted": self.wanted(),
                 "stasera": self.stasera.state(), "pairing": self.stasera.pairing,
                 "busy": self.making.locked() or self.lock.locked(),
                 "saver": self.saver, "showing_key": self.showing_key(),
-                "home_entity": self.home_entity(), "sleep_entity": self.cfg.get("sleep_entity") or "",
                 "tv_timer": self.tv_timer, "tv_sensor": self.tv_sensor,
                 "known_tv": self.state.d.get("tv"), "other_tv": self.other,
                 "tv": {"power": self.seen["power"], "activity": self.activity(),
@@ -2369,7 +2045,7 @@ class Rotation:
                 if self.waiting and want in ("rotation", "saver"):
                     why = "Art Mode came on again"
                 self.waiting = False
-                # Art Mode only just after the schedule turned the TV on: never over something else
+                # Art Mode only just after Frame Art turned the TV on: never over something else
                 # (and not once it's been seen out of Art Mode, after the first couple of minutes)
                 since = time.time() - self.woke_at
                 woke = want in MADE and since < WOKE_MINUTES * 60 and (since < 120 or self.seen["art_mode"] is not False)

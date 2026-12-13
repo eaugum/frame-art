@@ -1,5 +1,5 @@
-"""Threads for blocking calls. The schedule and the power look have a few of their own, so nothing else (a slow TV
-tab, Stasera, Home Assistant, a source) can take them all; the sources have theirs; everything else uses asyncio's."""
+"""Threads for blocking calls. The power look has a few of its own, so nothing else (a slow TV tab, Stasera, Home
+Assistant, a source) can take them all; the sources have theirs; everything else uses asyncio's."""
 import asyncio
 import concurrent.futures
 import contextvars
@@ -11,7 +11,8 @@ _pool = contextvars.ContextVar("pool", default=None)
 
 
 def schedule():
-    """From here on, the calling task's blocking calls (and those of the tasks it starts) use the schedule's threads."""
+    """From here on, the calling task's blocking calls (and those of the tasks it starts) use the power look's
+    threads."""
     _pool.set(SCHEDULE)
 
 
@@ -23,7 +24,7 @@ async def run_in(pool, f, *args, **kw):
 
 
 async def run(f, *args, **kw):
-    """f(*args, **kw) in a thread: the schedule's in the schedule, else asyncio's."""
+    """f(*args, **kw) in a thread: the power look's in the power look, else asyncio's."""
     return await run_in(_pool.get(), f, *args, **kw)
 
 

@@ -1,5 +1,5 @@
 """AUG-1773: a picture is opened only in the formats the sources use and up to a number of pixels, checked before it's
-decoded; the sources' work has its own threads, so the schedule never waits behind a slow one; keys have a length
+decoded; the sources' work has its own threads, so asking the TV never waits behind a slow one; keys have a length
 limit and the pools of sources no longer in the options are forgotten; a title's tags are stripped in linear time."""
 import asyncio
 import concurrent.futures
@@ -134,7 +134,7 @@ class FolderTest(Temp):
 
 
 class ThreadsTest(RotationOnly, unittest.IsolatedAsyncioTestCase):
-    """asyncio's default pool is the schedule's (guard, the TV, Home Assistant): the sources work in their own."""
+    """asyncio's default pool is the TV's and Home Assistant's: the sources work in their own."""
 
     async def settled(self, rot):
         """The background listings done, before the data folder goes."""
@@ -158,7 +158,7 @@ class ThreadsTest(RotationOnly, unittest.IsolatedAsyncioTestCase):
         rot.state.save = one_at_a_time
         return rot
 
-    async def test_the_schedule_goes_on_while_the_sources_are_stuck(self):
+    async def test_the_tv_is_asked_while_the_sources_are_stuck(self):
         loop = asyncio.get_running_loop()
         default = concurrent.futures.ThreadPoolExecutor(2, "default")
         loop.set_default_executor(default)
@@ -177,14 +177,14 @@ class ThreadsTest(RotationOnly, unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.3)
             started = time.monotonic()
             try:
-                await asyncio.wait_for(rot._guard(), 3)
+                await asyncio.wait_for(asyncio.to_thread(tvmod.powered_on, rot.cfg["tv_host"], 1), 3)
             except asyncio.TimeoutError:
                 pass
             took = time.monotonic() - started
             release.set()
             await change
             await self.settled(rot)
-        self.assertLess(took, 3, "the schedule waited for the sources")
+        self.assertLess(took, 3, "asking the TV waited for the sources")
 
     async def test_downloads_are_not_in_the_default_pool(self):
         loop = asyncio.get_running_loop()
@@ -718,8 +718,8 @@ class MemoryTest(Temp):
         self.assertIn("My pictures:bomb.png", rot.state["unfit"])
 
 
-class ScheduleThreadsTest(Temp, unittest.IsolatedAsyncioTestCase):
-    async def test_the_schedule_ticks_while_the_tv_tab_and_stasera_are_slow(self):
+class PowerLookThreadsTest(Temp, unittest.IsolatedAsyncioTestCase):
+    async def test_the_power_look_ticks_while_the_tv_tab_and_stasera_are_slow(self):
         asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(2, "default"))
         rot = self.rotation()
         release = threading.Event()
@@ -729,31 +729,21 @@ class ScheduleThreadsTest(Temp, unittest.IsolatedAsyncioTestCase):
             release.wait(20)
             raise OSError("slow")
 
-        ticks, looks = [], []
-        guard = rot._guard
-
-        async def counted():
-            ticks.append(time.monotonic())
-            await guard()
-
+        looks = []
         with mock.patch.object(tvmod, "device", return_value={"device": {"PowerState": "on"}}), \
                 mock.patch.object(tvmod, "app_state", slow), mock.patch.object(tvmod, "volume", slow), \
                 mock.patch.object(rot.stasera, "_request", slow), \
                 mock.patch.object(tvmod, "powered_on", lambda *a: looks.append(1) or True), \
-                mock.patch.object(service, "GUARD_LOOK", 0.1), mock.patch.object(service, "POWER_LOOK", 0.1), \
-                mock.patch.object(rot, "_guard", counted), mock.patch.object(rot, "_tv_timer", mock.AsyncMock()):
+                mock.patch.object(service, "POWER_LOOK", 0.1), mock.patch.object(rot, "_tv_timer", mock.AsyncMock()):
             tab = asyncio.create_task(rot.tv_info(fresh=True))  # 14 of the TV's apps asked at once
             link = asyncio.create_task(rot.stasera.link())
             await asyncio.sleep(0.3)
-            schedule = asyncio.create_task(rot.guard())
             power = asyncio.create_task(rot.watch_power())
             await asyncio.sleep(1.5)
-            counted_ticks, counted_looks = len(ticks), len(looks)
-            schedule.cancel()
+            counted_looks = len(looks)
             power.cancel()
             release.set()
-            await asyncio.gather(tab, link, schedule, power, return_exceptions=True)
-        self.assertGreater(counted_ticks, 5)
+            await asyncio.gather(tab, link, power, return_exceptions=True)
         self.assertGreater(counted_looks, 5)
 
 

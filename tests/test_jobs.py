@@ -364,7 +364,7 @@ class Jobs(Temp, unittest.IsolatedAsyncioTestCase):
 
     async def test_jobs_that_stop_start_again(self):
         rot = mock.Mock()
-        for name in ("watch", "watch_power", "follow", "guard"):
+        for name in ("watch", "watch_power", "follow"):
             setattr(rot, name, self.once(name, RuntimeError(name)))
         rot.run = self.once("run", asyncio.CancelledError())  # from a library's future, not the add-on stopping
         with mock.patch.object(mqtt, "serve", self.once("mqtt", OverflowError("inf"))), \
@@ -372,15 +372,15 @@ class Jobs(Temp, unittest.IsolatedAsyncioTestCase):
                 self.assertLogs("frameart", level="ERROR") as logged:
             task = asyncio.create_task(entry.run(rot, {}, 0))
             for _ in range(300):
-                if len(self.calls) == 7 and all(n >= 2 for n in self.calls.values()):
+                if len(self.calls) == 6 and all(n >= 2 for n in self.calls.values()):
                     break
                 await asyncio.sleep(0.01)
-        self.assertEqual(self.calls, dict.fromkeys(("mqtt", "watch", "watch_power", "follow", "guard", "language",
-                                                    "run"), 2))
+        self.assertEqual(self.calls, dict.fromkeys(("mqtt", "watch", "watch_power", "follow", "language", "run"),
+                                                   2))
         self.assertFalse(task.done())
         restarted = [e for e in events.since(0)[0] if e["kind"] == "restarted"]
-        self.assertEqual(len(restarted), 7)
-        self.assertEqual(len(logged.records), 7)
+        self.assertEqual(len(restarted), 6)
+        self.assertEqual(len(logged.records), 6)
         self.assertIn("MQTT stopped (OverflowError: inf)", "\n".join(e["detail"] for e in restarted))
         task.cancel()  # the add-on stopping
         with self.assertRaises(asyncio.CancelledError):

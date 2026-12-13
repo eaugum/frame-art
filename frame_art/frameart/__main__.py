@@ -16,7 +16,7 @@ import time
 
 from . import api, events, i18n, mqtt, threads
 from . import tv as tvmod
-from .service import Rotation
+from .service import Nothing, Rotation
 
 log = logging.getLogger("frameart")
 RESTART_FIRST, RESTART_MAX = 10, 600  # seconds before a job that stopped is started again: doubling, up to the most
@@ -51,7 +51,10 @@ def main():
     if a.preview:
         os.makedirs(a.preview, exist_ok=True)
         for i in range(1 if a.what else a.n):
-            got = rot.make(a.what) if a.what else rot.pick()
+            try:
+                got = rot.make(a.what) if a.what else rot.pick()
+            except Nothing:
+                got = None
             if not got:
                 break
             path = os.path.join(a.preview, "%d-%s.jpg" % (i + 1, got[2].split(":")[0]))
@@ -139,7 +142,6 @@ async def run(rot, cfg, port):
         ("Watching Art Mode", "tv", rot.watch),  # back to Frame TV when Art Mode goes off
         ("Watching the TV's power", "tv", rot.watch_power),  # the TV on or off, for the event log
         ("Follow the music", "music", rot.follow),  # from Home Assistant
-        ("The schedule", "tv", rot.guard),  # the TV on and off by the week's windows
         ("Home Assistant's language", "rotation", lambda: i18n.keep(rot.ha)),  # with auto
     )]
     try:

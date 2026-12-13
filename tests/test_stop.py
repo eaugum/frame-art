@@ -70,7 +70,7 @@ async def rotation():
     say("ready")
     await job("rotation")()
 
-for name in ("watch", "watch_power", "follow", "guard"):
+for name in ("watch", "watch_power", "follow"):
     setattr(rot, name, job(name))
 rot.run = rotation
 mqtt.serve = lambda rot, cfg: job("mqtt")()
@@ -116,7 +116,7 @@ async def rotation():
     print("ready", flush=True)
     await idle()
 
-for name in ("watch", "watch_power", "follow", "guard"):
+for name in ("watch", "watch_power", "follow"):
     setattr(rot, name, idle)
 rot.run = rotation
 mqtt.serve = lambda rot, cfg: idle()
@@ -124,7 +124,7 @@ entry.i18n.keep = lambda ha: idle()
 asyncio.run(entry.run(rot, {}, 0))
 '''
 
-JOBS = ("rotation", "watch", "watch_power", "follow", "guard", "mqtt", "language")
+JOBS = ("rotation", "watch", "watch_power", "follow", "mqtt", "language")
 
 
 class Stop(Temp):

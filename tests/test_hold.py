@@ -1,13 +1,19 @@
 """The hold: the morning picture, tonight's show or a fixed picture stands until another picture is asked for or Home
 Assistant sends it back to the rotation."""
 import asyncio
+import inspect
+import json
+import os
 import time
 import unittest
 from unittest import mock
 
-from frameart import events
+import fakes
+from frameart import __main__ as entry, events, service
 from frameart.service import Rotation
 from test_tv_identity import Base
+
+OLD_SETTINGS = ("fixed", "morning_time", "morning_days", "away_off", "night_timer_minutes", "music_home_only")
 
 
 class HoldTest(Base):
@@ -137,14 +143,118 @@ class HoldTest(Base):
         self.assertEqual(again.holding(), self.rot.holding())
 
     async def test_nothing_tonight_releases(self):
+        """Nothing in Stasera tonight: nothing happens, the rotation goes on, and one event says so."""
         self.rot.stasera.state = lambda: "linked"
         self.rot.stasera.tonight = lambda: []
+        self.rot.state["changed"] = changed = time.time() - 60
         self.rot.hold("tonight")
-        with self.assertLogs("frameart.service", "WARNING"):  # nothing to show
-            self.assertFalse(await self.rot.change(what="tonight"))
+        held = len(events.since(0)[0])
+        self.assertTrue(await self.rot.change(what="tonight"))
         self.assertIsNone(self.rot.holding())
         self.assertEqual(self.rot.wanted(), "rotation")
-        self.assertIn(("tonight", "nothing"), [(e["source"], e["kind"]) for e in events.since(0)[0]])
+        self.assertEqual(self.rot.state["changed"], changed)  # the picture on the wall keeps its interval
+        self.assertEqual([(e["source"], e["kind"]) for e in events.since(0)[0][held:]], [("tonight", "nothing")])
+        self.assertEqual(self.tv.uploads, [])
+
+    async def test_failed_morning_says_when_it_is_tried_again(self):
+        self.rot.hold("morning")
+        with mock.patch.object(service.made, "morning_picture", side_effect=OSError("no fonts")), \
+                self.assertLogs("frameart.service", "WARNING"):
+            self.assertFalse(await self.rot.change(what="morning"))
+        failed = [e for e in events.since(0)[0] if (e["source"], e["kind"]) == ("morning", "failed")]
+        self.assertIn("trying again in %d min" % service.RETRY_MINUTES, failed[-1]["detail"])
+        self.assertNotIn("tried", self.rot.state.d)
+        self.assertEqual(self.rot.holding()["kind"], "morning")
+
+    async def test_music_over_hold_without_before_makes_it_again(self):
+        self.rot.hold("morning")
+        await self.put_made()
+        await self.rot._put(b"\xff\xd8 cover", "Music: song", "music:abc", force=False)
+        os.remove(self.rot.before_path)
+        await self.rot._after_music(self.rot.wanted())
+        self.assertIsNone(self.rot.holding()["key"])
+        self.assertIs(self.rot.holding()["shown"], False)
+        self.assertNotIn("before", self.rot.state.d)
+
+    # MARK: - The schedule is gone
+
+    async def test_old_state_and_settings_load(self):
+        with open(os.path.join(self.data, "state.json"), "w") as f:
+            json.dump({"made": {"morning": "2026-12-12", "on_morning": "2026-12-12"}, "tried": {"tonight": 5.5},
+                       "woke": "2026-12-12T07:00:00+01:00", "woke_at": 1765519200.0, "slept": 1765490000}, f)
+        week = [{"on": True, "from": "07:00", "until": "10:00"}] * 7
+        with open(os.path.join(self.data, "settings.json"), "w") as f:
+            json.dump({"fixed": {"key": "My pictures:sample-1.jpg", "until": 1}, "morning_time": "06:30",
+                       "morning_days": week, "away_off": False, "night_timer_minutes": 10, "music_home_only": False,
+                       "interval_minutes": 30}, f)
+        rot = Rotation(fakes.options(self.pictures), self.data)
+        self.assertIsNone(rot.holding())
+        self.assertEqual(rot.wanted(), "rotation")
+        settings = rot.settings()
+        self.assertEqual(settings["interval_minutes"], 30)
+        for k in OLD_SETTINGS + ("morning", "tonight", "tonight_time", "tonight_days", "morning_tv_on",
+                                 "tonight_tv_on", "art_timer_minutes"):
+            self.assertNotIn(k, settings)
+        for k in ("made", "tried", "woke", "woke_at", "slept"):
+            self.assertNotIn(k, rot.state.d)
+        self.assertNotIn("schedule", rot.status())
+        with self.assertRaises(ValueError):
+            rot.set_settings({"away_off": True})
+
+    async def test_no_guard(self):
+        self.assertFalse(hasattr(Rotation, "guard"))
+        self.assertNotIn("The schedule", inspect.getsource(entry.run))
+
+    async def test_tv_timer_still_turned_off(self):
+        self.assertEqual(self.tv.motion_timer, "60")
+        self.rot.seen["art_mode"] = True
+        with mock.patch.object(service, "POWER_LOOK", 0.05):
+            task = asyncio.create_task(self.rot.watch_power())
+            self.addCleanup(task.cancel)
+            for _ in range(100):
+                if self.tv.motion_timer == "off":
+                    break
+                await asyncio.sleep(0.05)
+        self.assertEqual(self.tv.motion_timer, "off")
+        self.assertEqual(self.rot.tv_timer, "off")
+
+    async def test_music_ignores_home(self):
+        cfg = fakes.options(self.pictures, ha_url=fakes.FAKE_HA, ha_token=fakes.FAKE_TOKEN, music=True)
+        cfg.pop("home_entity", None)
+        rot = Rotation(cfg, self.data)
+        song = {"key": "music:a", "title": "Song", "artist": "Artist", "album": "Album", "cover": "/cover"}
+        with mock.patch.object(rot.ha, "state", return_value={"state": "0", "attributes": {}}), \
+                mock.patch.object(rot.ha, "playing", return_value=song):
+            got = rot._listen()
+        self.assertEqual(got, song)
+        rot.music, rot.music_at = got, time.time()
+        self.assertEqual(rot.wanted(), "music")
+
+    # MARK: - A made picture that's no longer held gives way (_made_over)
+
+    def last(self, key, unseen=None):
+        self.rot.state["recent"], self.rot.state["changed"] = [key], time.time() - 18 * 3600
+        if unseen:
+            self.rot.state["unseen"] = unseen
+        self.rot.seen["power"] = False
+        self.rot._seen("power", True)
+
+    async def test_made_picture_not_held_changes_now(self):
+        self.last("morning:2026-11-23")
+        self.assertLess(self.rot.change_at(), time.time())
+
+    async def test_held_made_picture_gets_its_interval(self):
+        self.rot.hold("morning", "morning:2026-11-23", "Morning picture")
+        self.last("morning:2026-11-23")
+        self.assertGreater(self.rot.change_at(), time.time())
+
+    async def test_rotation_picture_gets_its_interval(self):
+        self.last("My pictures:sample-1.jpg")
+        self.assertGreater(self.rot.change_at(), time.time())
+
+    async def test_unseen_made_picture_stays(self):
+        self.rot.state["recent"], self.rot.state["unseen"] = ["morning:2026-11-23"], "morning"
+        self.assertFalse(self.rot._made_over())
 
 
 if __name__ == "__main__":

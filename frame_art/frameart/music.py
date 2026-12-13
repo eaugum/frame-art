@@ -15,7 +15,6 @@ log = logging.getLogger(__name__)
 
 PLAYER = "media_player.spotify"
 PLAYERS_SECONDS = 3600  # the list of players is looked up again this often
-NOT_KNOWN = ("", "unknown", "unavailable")  # what an entity says when Home Assistant has no answer for it (a restart)
 BIG = ("ab67616d0000b273", "ab67616d000082c1")  # Spotify's 640 px cover id, and the same cover at 2000 px
 TOKEN = re.compile(r"[!-~]+")  # a line break or a space would go into the request's headers, and their errors
 # The covers taken: Spotify's CDN, and Home Assistant's own picture of a player (its entity_picture), with the token
@@ -86,19 +85,6 @@ class HomeAssistant:
             self.players = sorted(s["entity_id"] for s in states if s["entity_id"].startswith(PLAYER))
             self.players_at = now
         return self.players
-
-    def home(self, entity):
-        """Someone at home, from home_entity: a zone counts the people in it, a person or device_tracker is "home", a
-        group, binary_sensor or input_boolean "on" (or "home"). Without an entity, always. None when the entity has no
-        state (unknown, unavailable): that isn't "away"."""
-        if not entity:
-            return True
-        state = self.state(entity)["state"]
-        if state in NOT_KNOWN:
-            return None
-        if entity.startswith("zone."):
-            return state.isdigit() and int(state) > 0
-        return state in ("home", "on")
 
     def playing(self, now):
         """{key, album, artist, title, cover, entity} for what plays, or None."""

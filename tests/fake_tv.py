@@ -64,6 +64,7 @@ class FakeTV:
         self._set = False  # a set_artmode_status has come
         self.rest_body, self.rest_trickle = None, 0  # see the module's doc
         self.device, self.redirect, self.upload_ip, self.tokens = {}, {}, None, []  # see the module's doc
+        self.motion_timer, self.light_sensor = "60", "off"  # Sleep After and the light sensor, set by the client
 
     async def start(self, host="127.0.0.1"):
         app = web.Application()
@@ -209,8 +210,13 @@ class FakeTV:
                 {"item": "brightness", "value": "5", "min": "1", "max": "10"},
                 {"item": "color_temperature", "value": "0", "min": "-5", "max": "5"},
                 {"item": "motion_sensitivity", "value": "2", "min": "1", "max": "3"},
-                {"item": "motion_timer", "value": "60", "valid_values": json.dumps(["off", "5", "15", "60"])},
-                {"item": "brightness_sensor_setting", "value": "off"}])
+                {"item": "motion_timer", "value": self.motion_timer,
+                 "valid_values": json.dumps(["off", "5", "15", "60"])},
+                {"item": "brightness_sensor_setting", "value": self.light_sensor}])
+        elif name == "set_motion_timer":
+            self.motion_timer = req["value"]
+        elif name == "set_brightness_sensor_setting":
+            self.light_sensor = req["value"]
         elif name == "get_device_info":
             reply.update(model="22_FAKE_FRAME", device_name="Fake Frame")
         await ws.send_json({"event": "d2d_service_message", "data": json.dumps(reply), "from": HOST_ID})

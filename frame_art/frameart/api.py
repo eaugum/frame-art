@@ -22,10 +22,10 @@ POST /artmode  Art Mode on, with the picture it has
 POST /never    what's on the wall (from a source; showing_key in /status) is never drawn again, and another comes;
                ?picture=… is that picture instead (a key from /category), and the wall only changes if it's on it
 POST /settings JSON with what to change: sources_off (the sources not ticked), interval_minutes, keep,
-               morning, morning_days, morning_tv_on, tonight, tonight_days, tonight_tv_on (a week: seven
-               {on, from, until}, Monday first), night_timer_minutes, away_off, tv_timer_off, screensaver,
-               screensaver_stasera, music, music_home_only (the music); mode shuffle ends a fixed picture, and mode category with category ticks only that
-               category's sources. New sources_off ends a fixed picture too. /schedule is the same.
+               tv_timer_off, screensaver, screensaver_stasera, music, repeat_days, paused, morning_weather,
+               morning_calendar, morning_price, morning_names, morning_stasera; mode shuffle ends a fixed picture, and
+               mode category with category ticks only that category's sources. New sources_off ends a fixed picture
+               too.
 POST /stasera/link    a code to approve in Stasera (in /status under pairing until it's approved)
 POST /stasera/unlink  forgets the Stasera token
 
@@ -427,7 +427,7 @@ def app(rotation):
                   web.get("/events", event_log), web.get("/events/export", export), web.post("/event", app_event),
                   web.post("/show", show),
                   web.post("/next", next_), web.post("/artmode", artmode), web.post("/never", never),
-                  web.post("/settings", settings), web.post("/schedule", settings), web.post("/saver", saver),
+                  web.post("/settings", settings), web.post("/saver", saver),
                   web.post("/stasera/link", link), web.post("/stasera/unlink", unlink),
                   web.route("OPTIONS", "/{tail:.*}", options)])
     return a
