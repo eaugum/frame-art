@@ -245,19 +245,20 @@ picture from the rotation comes, whichever one you were on. Like "New picture" o
 
 Open **Frame Art** in the sidebar. A line under the title says what's in charge now. From the page you can:
 
-- show a new picture, the morning picture or tonight's show at once (the last two are held until "Back to the rotation"),
+- show a new picture, or hold the morning picture or tonight's show until "Back to the rotation" (it's made and put up
+  at once, in Art Mode),
 - turn Follow the music on or off with its button by the others (it's lit when it's on),
-- turn the TV on: "Turn the TV on" is there while the TV is off It turns the TV on with Wake-on-LAN
+- turn the TV on: "Turn the TV on" is there while the TV is off. It turns the TV on with Wake-on-LAN
   and opens `back_app` (Frame TV: `FrameTVapp.FrameTV`); without `back_app`, the TV stays where it comes up,
 - tick sources and categories,
 - **choose a picture**: "Choose picture" in an opened category shows what's been shown lately and 24 at random. The picture
-  you press is shown at once and stays until "Back to the rotation" or another picture is asked for. The × in a picture's corner leaves it out for good, after a question,
+  you press is shown at once and stays until "Back to the rotation" or another picture is asked for. The × in a
+  picture's corner leaves it out for good, after a question,
 - leave out the picture on the wall for good: "Don't show again" in the picture's corner, then yes to the question
   (a backdrop with a logo after all, or a picture you don't like). Another one comes at once.
 
 The **Settings** tab sets how often the picture changes, how many of Frame Art's pictures stay on the TV, what the
-morning picture shows and the screensaver, and links the add-on
-to Stasera. Two more are for the rotation:
+morning picture shows and the screensaver, and links the add-on to Stasera. Two more are for the rotation:
 
 - **Don't repeat a picture for** (0 days by default): a picture shown within that many days isn't drawn again while its
   source has others; when they've all been shown, the one shown longest ago comes. With 0, a picture only waits for the
@@ -325,7 +326,8 @@ they wait on the TV and come later, with the time they happened.
 **What wins**, top first. When the top one is done, the next takes over.
 
 1. Follow the music, when it's on and music is playing
-2. A held picture: the morning picture, tonight's show or a fixed one. It stands until "Back to the rotation" or another picture is asked for
+2. A held picture: the morning picture, tonight's show or a fixed one. It stands until "Back to the rotation" or
+   another picture is asked for
 3. The screensaver
 4. The usual rotation
 
@@ -333,7 +335,8 @@ they wait on the TV and come later, with the time they happened.
 the next time Art Mode is turned on, and whatever is on the screen stays. If the TV doesn't answer (it's off, or busy
 with AirPlay), Frame Art tries again every 5 minutes with the same picture, without interrupting anything. The morning
 picture and tonight's show don't try a TV that is off: they go up when it comes on, or when it wakes for a minute in
-standby. The timer alone never turns on Art Mode.
+standby. The timer alone never turns on Art Mode, but for one thing: a held picture that goes up in the first minutes
+after **TV on in Art Mode** turned the TV on goes up in Art Mode.
 
 ## The morning picture
 
@@ -356,14 +359,16 @@ The price works with a Nord Pool sensor (`raw_today` or `today`) or Tibber's pri
 doesn't answer, the picture comes without weather.
 
 If the TV isn't in Art Mode, the picture is made and put up when Art Mode comes on, and whatever is on the screen
-stays until then. The button never turns the TV on. The picture stands until **Back to the rotation**; a morning
-picture released before it was seen is never shown later.
+stays until then. The button never turns the TV on; the page's button turns on Art Mode too. The picture stands until
+**Back to the rotation**; a morning picture released before it was seen is never shown later.
 
 ## Tonight's show (Stasera)
 
 With [Stasera](https://www.stasera.app) linked, **Tonight's show now** makes a poster of the first show in Stasera's
 "Tonight": the backdrop, the logo or the title, and the season and episode, and holds it like the morning picture. If
 there's nothing tonight, nothing happens, the rotation goes on and the event log says so.
+
+To link: press "Link" on the add-on's page, and approve the code in Stasera. "Unlink" forgets it.
 
 ## Run it from Home Assistant
 
@@ -381,11 +386,11 @@ parts of talking to the TV.
 | `switch.frame_art_tv_power` | On: Wake-on-LAN and `back_app`. Off: off whatever it shows. This is the one to give HomeKit |
 | `button.frame_art_next`, `_artmode`, `select.frame_art_mode`, the sensors | As described [below](#in-home-assistant-mqtt) |
 
-A hold is the morning picture, tonight's show or a fixed picture (chosen on the page, by `POST /show` or by "Fixed picture"
-in the mode select). While a picture is held, the rotation doesn't change it. Follow the music still goes in front, and
-the held picture comes back after it. A hold ends when you press **Back to the rotation** or ask for another picture
-(New picture, a new morning picture or tonight's show, a picture on the page, or OK in the TV's Art Mode menu). Nothing
-else ends it: there's no time limit, and it survives a restart.
+A hold is the morning picture, tonight's show or a fixed picture (chosen on the page, by `POST /show` or by "Fixed
+picture" in the mode select). While a picture is held, the rotation doesn't change it. Follow the music still goes in
+front, and the held picture comes back after it. A hold ends when you press **Back to the rotation** or ask for another
+picture (New picture, a new morning picture or tonight's show, a picture on the page, or OK in the TV's Art Mode menu).
+Nothing else ends it: there's no time limit, and it survives a restart.
 
 Three examples, with your own entity names in place of these:
 
@@ -442,10 +447,9 @@ automations say.
 If the TV doesn't come on (off the network), Frame Art says so in the event log. It turns the TV off by holding power
 for three seconds, as Home Assistant does for The Frame.
 
-When the TV goes off or out of Art Mode within 10 minutes of a picture, or the picture came while the TV wasn't in Art
-Mode, it stays: the rotation counts from when Art Mode is on again, not from when the picture was put up.
-
-To link: press "Link" on the add-on's page, and approve the code in Stasera. "Unlink" forgets it.
+When the TV goes off or out of Art Mode within 10 minutes of the morning picture or tonight's show, or one of them came
+while the TV wasn't in Art Mode, it stays: the rotation counts from when Art Mode is on again, not from when the
+picture was put up.
 
 ## The screensaver
 
@@ -582,13 +586,13 @@ still work when the key is in the `Authorization` header.
 | `POST /tv/off` | Turns the TV off by holding power, whatever it shows; nothing when it's off already. `?from_art=1`: only when the TV is in Art Mode |
 | `POST /release` | Back to the rotation: ends a held picture, and the rotation changes the picture at once |
 | `POST /tv/accept?id=…` | "This is my TV": the device that answers at `tv_host` now is the TV Frame Art sends its token to (`known_tv` in `/status`), if its id is still `id` (`other_tv.id` in `/status`, the device that answered); 409 when another answers by then |
-| `POST /next` | A new picture now. `?art_mode=1` turns on Art Mode too, `?what=morning` or `?what=tonight` shows and holds that picture, and `?wake=1` turns the TV on first when it's off. Ends a hold |
+| `POST /next` | A new picture now. `?art_mode=1` turns on Art Mode too, `?what=morning` or `?what=tonight` holds that picture instead, as Home Assistant's buttons do (made and put up at once, in Art Mode), and `?wake=1` turns the TV on first when it's off. Ends any other hold |
 | `POST /artmode` | Art Mode on, with the picture it has |
 | `POST /never` | The picture on the wall is never shown again, and another comes; only for a picture from a source (`showing_key` in `/status`). `?picture=…` is a key from `/category` instead, and the wall only changes if that picture is on it |
 | `GET /category?name=Japan` | Recently shown and 24 at random from the category's ticked sources |
 | `GET /thumb?picture=…` | A small copy of a picture from `/category` |
 | `POST /show?picture=…` | That picture now, in Art Mode, held until "Back to the rotation" or another picture |
-| `POST /settings` | Changes the settings, with JSON: `sources_off`, `mode`, `interval_minutes`, `keep`, `tv_timer_off`, `screensaver`, `screensaver_stasera`, `music`, `repeat_days` (0–365), `paused`, `morning_weather`, `morning_calendar`, `morning_price`, `morning_names`, `morning_stasera`. Keys from earlier versions (the schedule's) are ignored |
+| `POST /settings` | Changes the settings, with JSON: `sources_off`, `mode`, `interval_minutes`, `keep`, `tv_timer_off`, `screensaver`, `screensaver_stasera`, `music`, `repeat_days` (0–365), `paused`, `morning_weather`, `morning_calendar`, `morning_price`, `morning_names`, `morning_stasera`. Keys from earlier versions (the schedule's) are refused (400); in the saved settings file they're ignored |
 | `POST /saver` | The screensaver: Art Mode on (see above). `?minutes=5` changes the picture that often meanwhile |
 | `POST /stasera/link`, `/stasera/unlink` | Links to Stasera (the code is in `/status` under `pairing`) and unlinks |
 | `POST /event` | For Frame TV's events: `{"events": [{"at": <ms>, "kind": "hidden", "detail": "…"}]}`, up to 100 at a time |
@@ -613,7 +617,8 @@ add-on's page shows the day's events. Every change of picture is in the log.
 - **`another device answers at …`:** the device at `tv_host` isn't the TV Frame Art knows, so it gets nothing. Check
   that the TV still has its fixed address. If you have reset or replaced the TV, press "This is my TV" on the page.
 - **The picture doesn't change:** the rotation waits while the TV is off or out of Art Mode. The add-on's page says so,
-  and the Debug tab says when it started waiting, and why. A held picture (the morning picture, tonight's show or a fixed one) stays until "Back to the rotation".
+  and the Debug tab says when it started waiting, and why. A held picture (the morning picture, tonight's show or a
+  fixed one) stays until "Back to the rotation".
 - **The picture changes by itself as well:** the log says `the TV's own slideshow is on`. Turn it off in Art Mode on the
   TV.
 - **A source has 0 pictures:** the name or the query is probably wrong; the log says which.

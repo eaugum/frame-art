@@ -2,7 +2,11 @@
 
 ## 0.48.0
 
-- Frame Art no longer has a schedule: Home Assistant turns the TV on and off and holds the morning picture and tonight's show, with the new buttons Back to the rotation, TV on in Art Mode and TV off from Art Mode. home_entity, sleep_entity and the schedule's settings are gone; see "Run it from Home Assistant" in the documentation before updating.
+- Frame Art no longer has a schedule: Home Assistant turns the TV on and off and holds the morning picture and tonight's
+  show, with the new buttons Back to the rotation, TV on in Art Mode and TV off from Art Mode. home_entity, sleep_entity
+  and the schedule's settings are gone; see "Run it from Home Assistant" in the documentation before updating. The API
+  has `/release`, `/tv/on?art_mode=1` and `/tv/off?from_art=1`; `/schedule` is gone and `/settings` refuses the
+  schedule's keys.
 
 ## 0.47.5
 
